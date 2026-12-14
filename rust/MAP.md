@@ -1974,3 +1974,25 @@ clippy clean on `opencode-service`; cache cleanup done (root ~99%, ~7.8G free).
   from inside the plugin via the host). Neighbors identical:
   `--plugin-mcp`, `--plugin-rpc`, `--plugin-exec`, `--websearch`.
   Gates: fmt clean, tests 161+10, drift clean.
+
+### Plugin `worktree` host domain (verified via the git default)
+
+- `ctx.worktree` exposes `list/create/remove/refresh` over the
+  preview's git cores (extracted from the HTTP handlers without
+  behavior change: `worktree::create_for_host`/`remove_for_host`/
+  `refresh_for_host`/`list_for_project`), returning bare results like
+  the TS host (list is the bare array). Plugin-registered strategies
+  are captured (id only crosses to Rust) and executed in-session by
+  the bridge, notifying Rust back through `worktree.record` to
+  persist/publish — re-entering the session lock from Rust deadlocks,
+  the same constraint as websearch. The TS service's full strategy
+  ceremony (source-row requirements, canonicalization of the created
+  directory) is stricter than a fake strategy can satisfy in the
+  probe; the verified path is the git default, which is also what
+  the HTTP routes use.
+- Evidence: `--plugin-worktree` byte-identical (plugin refreshes,
+  lists, creates, and lists again via the host; created directory
+  observed in both). Neighbors identical: `--plugin-websearch`,
+  `--plugin-mcp`, `--plugin-exec`, `--worktree-group`,
+  `--session-command`. Gates: fmt clean, tests 161+10, drift clean
+  (one transient drift-oracle failure passed on immediate rerun).
