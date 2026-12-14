@@ -1,0 +1,8 @@
+{"name":"messages default","status":200,"body":{"types":["idle","assistant","assistant","user"],"hasPrevious":true,"hasNext":true}}
+{"name":"messages limit","status":200,"body":{"types":["idle","assistant"]}}
+{"name":"messages asc","status":200,"body":{"types":["user","assistant"]}}
+{"name":"messages type filter","status":200,"body":{"count":2}}
+{"name":"messages cursor next","status":200,"body":{"first":["idle","assistant"],"second":["assistant","user"]}}
+{"name":"messages cursor previous","status":200,"body":{"types":["idle","assistant"]}}
+{"name":"messages invalid cursor","status":400,"body":{"_tag":"InvalidCursorError","message":"Invalid cursor"}}
+{"name":"messages cursor with order","status":400,"body":{"_tag":"InvalidCursorError","message":"Cursor cannot be combined with order"}}

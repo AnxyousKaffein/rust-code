@@ -1,0 +1,8 @@
+{"name":"persistent pty list empty","status":200,"body":{"count":0}}
+{"name":"persistent pty read none","status":200,"body":{"data":null}}
+{"name":"persistent pty create","status":200,"body":{"hasID":true,"title":"Fixture terminal","sessionID":"ses_ppty_fixture"}}
+{"name":"persistent pty get","status":200,"body":{"sameID":true,"title":"Fixture terminal"}}
+{"name":"persistent pty snapshot","status":200,"body":{"hasText":true}}
+{"name":"persistent pty remove","status":204,"body":null}
+{"name":"persistent pty get after remove","status":404,"body":{"_tag":"PtyNotFoundError","ptyID":"created"}}
+{"name":"persistent pty list missing session","status":200,"body":{"data":[]}}

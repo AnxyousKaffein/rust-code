@@ -1,0 +1,7 @@
+{"name":"interrupt missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}
+{"name":"interrupt invalid id","status":400,"body":{"_tag":"InvalidRequestError","message":"Expected a string starting with \"ses\"\n  at [\"sessionID\"]","kind":"Params"}}
+{"name":"interrupt idle","status":200,"body":{"interrupted":false}}
+{"name":"interrupt running","status":200,"body":{"interrupted":true}}
+{"name":"interrupted step outcome","status":200,"body":{"assistantError":{"type":"aborted","message":"Step interrupted"},"assistantFinish":"error","idleOutcome":"interrupted"}}
+{"name":"interrupt settled idle","status":200,"body":{"interrupted":false}}
+{"name":"interrupt unauthorized","status":401,"challenge":"Basic realm=\"Secure Area\"","body":{"_tag":"UnauthorizedError","message":"Authentication required"}}

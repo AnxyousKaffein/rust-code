@@ -1,0 +1,8 @@
+{"name":"instruction put","status":204,"body":null}
+{"name":"instruction list ordered","status":200,"body":[{"key":"rules.v2","value":"be kind"},{"key":"style","value":{"tone":"terse"}}]}
+{"name":"instruction put same noop","status":204,"body":null}
+{"name":"instruction remove","status":204,"body":null}
+{"name":"instruction list after remove","status":200,"body":{"keys":["rules.v2"]}}
+{"name":"instruction revive","status":204,"body":[{"key":"rules.v2","value":"be kind"},{"key":"style","value":"new style"}]}
+{"name":"instruction bad key","status":400,"body":{"_tag":"InvalidRequestError","message":"Expected a string matching the RegExp ^[a-z0-9][a-z0-9._-]*$\n  at [\"key\"]","kind":"Params"}}
+{"name":"instruction missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}

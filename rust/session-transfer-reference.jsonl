@@ -1,0 +1,6 @@
+{"name":"export settled","status":200,"body":{"id":"ses_transfer_fixture","count":3,"types":["user","assistant","idle"]}}
+{"name":"export sanitize","status":200,"body":{"title":"[redacted:session-title:ses_transfer_fixture]","directory":"/[redacted:session-directory:ses_transfer_fixture]","userText":"[redacted:text:msg_transfer_first]"}}
+{"name":"export missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}
+{"name":"import copied","status":200,"body":{"id":"ses_transfer_imported","count":3}}
+{"name":"import session conflict","status":409,"body":{"_tag":"ConflictError","message":"Session already exists: ses_transfer_imported","resource":"ses_transfer_imported"}}
+{"name":"import message conflict","status":409,"body":{"_tag":"ConflictError","message":"Session messages already exist: ses_transfer_imported2","resource":"ses_transfer_imported2"}}

@@ -62,6 +62,13 @@ impl Options {
     pub fn new(file: PathBuf, state: PathBuf, ts: &TsCommand) -> Self {
         Self { file, state, command: ts.service(), env: Vec::new(), version: None, timing: Timing::default() }
     }
+
+    /// [`Options::new`] with an explicit service command instead of the resolved TypeScript binary's.
+    /// The CLI client passes its own executable (`serve --service`): the Rust binary is the server,
+    /// so no fallback to `OPENCODE_TS_BIN` remains on the default path.
+    pub fn with_command(file: PathBuf, state: PathBuf, command: Vec<OsString>) -> Self {
+        Self { file, state, command, env: Vec::new(), version: None, timing: Timing::default() }
+    }
 }
 
 /// Why `ensure` starts a service (`EnsureReason`), with the version of the service it replaces.
@@ -278,8 +285,5 @@ async fn started_elsewhere(
 
 fn spawn_error(command: &[OsString], error: &std::io::Error) -> String {
     let program = command.first().map(|program| program.to_string_lossy().into_owned()).unwrap_or_default();
-    format!(
-        "Failed to start server: {program}: {error}. Install opencode or set {} to the TypeScript opencode binary.",
-        TsCommand::VAR
-    )
+    format!("Failed to start server: {program}: {error}.")
 }

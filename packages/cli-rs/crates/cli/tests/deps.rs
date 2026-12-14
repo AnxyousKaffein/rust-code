@@ -103,7 +103,21 @@ const LAYERS: [&[Crate]; 6] = [
     ],
     &[(
         "cli",
-        &["acp", "api", "latex", "local", "mermaid", "mini", "plugin", "service", "store", "tui", "ui", "util"],
+        &[
+            "acp",
+            "api",
+            "api-types",
+            "latex",
+            "local",
+            "mermaid",
+            "mini",
+            "plugin",
+            "service",
+            "store",
+            "tui",
+            "ui",
+            "util",
+        ],
         &[],
     )],
 ];

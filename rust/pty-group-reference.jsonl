@@ -1,0 +1,8 @@
+{"name":"pty list empty","status":200,"body":{"count":0}}
+{"name":"pty get missing","status":404,"body":{"_tag":"PtyNotFoundError","ptyID":"pty_missing","message":"PTY session not found: pty_missing"}}
+{"name":"pty update missing","status":404,"body":{"_tag":"PtyNotFoundError","ptyID":"pty_missing","message":"PTY session not found: pty_missing"}}
+{"name":"pty remove missing","status":404,"body":{"_tag":"PtyNotFoundError","ptyID":"pty_missing","message":"PTY session not found: pty_missing"}}
+{"name":"pty connect token refused","status":403,"body":{"_tag":"ForbiddenError","message":"Invalid PTY connect token request"}}
+{"name":"persistent pty get missing","status":404,"body":{"_tag":"PtyNotFoundError","ptyID":"pty_missing","message":"PTY session not found: pty_missing"}}
+{"name":"persistent pty shutdown","status":204,"body":null}
+{"name":"persistent pty handoff","status":200,"body":{"handoff":null}}

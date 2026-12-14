@@ -1,0 +1,5 @@
+{"name":"session stats default","status":200,"body":{"sessions":1,"subagents":0,"prompts":1,"steps":1,"input":10,"toolMode":"summary","toolCalls":0,"activeDays":1,"streak":1,"activitySteps":[1],"modelSteps":[1],"rangePositive":true}}
+{"name":"session stats detail","status":200,"body":{"sessions":1,"subagents":0,"prompts":1,"steps":1,"input":10,"toolMode":"detail","toolCalls":0,"activeDays":1,"streak":1,"activitySteps":[1],"modelSteps":[1],"rangePositive":true}}
+{"name":"session stats empty range","status":200,"body":{"sessions":0,"subagents":0,"prompts":0,"steps":0,"input":0,"toolMode":"none","toolCalls":null,"activeDays":0,"streak":0,"activitySteps":[],"modelSteps":[],"rangePositive":true}}
+{"name":"session stats bad range","status":400,"body":{"_tag":"InvalidRequestError","message":"Stats range must end after it starts"}}
+{"name":"session stats bad timezone","status":400,"body":{"_tag":"InvalidRequestError","message":"Invalid time zone: Not/AZone"}}

@@ -1,0 +1,9 @@
+{"name":"project update patch","status":200,"body":{"idIsProject":true,"canonical":"$ROOT/plain project","name":"Fixture Project","icon":{"override":"https://fixture.invalid/icon.png","color":"#112233"},"commands":{"start":"printf fixture-start"},"sandboxes":[]}}
+{"name":"project update clear name","status":200,"body":{"idIsProject":true,"canonical":"$ROOT/plain project","name":null,"icon":{"override":"https://fixture.invalid/icon.png","color":"#112233"},"commands":{"start":"printf fixture-start"},"sandboxes":[]}}
+{"name":"project update clear icon commands","status":200,"body":{"idIsProject":true,"canonical":"$ROOT/plain project","name":null,"icon":null,"commands":null,"sandboxes":[]}}
+{"name":"project update canonical same","status":200,"body":{"idIsProject":true,"canonical":"$ROOT/plain project","name":null,"icon":null,"commands":null,"sandboxes":[]}}
+{"name":"project update canonical relative","status":500,"body":{"tag":"UnknownError","message":"Server failed to handle the request. Check server logs for details.","refIsErr":true}}
+{"name":"project update unknown","status":404,"body":{"_tag":"ProjectNotFoundError","projectID":"nope-project","message":"Project not found: nope-project"}}
+{"name":"project update empty","status":200,"body":{"idIsProject":true,"canonical":"$ROOT/plain project","name":null,"icon":null,"commands":null,"sandboxes":[]}}
+{"name":"project update deleted location","status":200,"body":{"id":"$ID","canonical":"$ROOT/plain project","name":"x","time":{"created":"$TIME","updated":"$TIME","active":"$TIME"},"sandboxes":[]}}
+{"name":"project list after","status":200,"body":{"idIsProject":true,"canonical":"$ROOT/plain project","name":"x","icon":null,"commands":null,"sandboxes":[]}}

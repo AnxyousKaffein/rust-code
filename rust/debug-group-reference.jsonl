@@ -1,0 +1,4 @@
+{"name":"debug location list","status":200,"body":{"hasRoot":false,"count":0}}
+{"name":"debug location evict","status":204,"body":null}
+{"name":"debug heap dump","status":200,"body":{"pathInDir":true,"hasPid":true,"hasRss":true}}
+{"name":"debug heap dump relative dir","status":400,"body":{"_tag":"InvalidRequestError","message":"directory must be an absolute path","field":"directory"}}

@@ -1,0 +1,6 @@
+{"name":"skill file manifest","status":404,"body":{"_tag":"SkillNotFoundError","skill":"opencode","message":"Skill not found: opencode"}}
+{"name":"skill file missing skill","status":404,"body":{"_tag":"SkillNotFoundError","skill":"nope-skill","message":"Skill not found: nope-skill"}}
+{"name":"skill file missing file","status":404,"body":{"_tag":"SkillNotFoundError","skill":"opencode","message":"Skill not found: opencode"}}
+{"name":"fs watch start","status":503,"body":{"_tag":"ServiceUnavailableError","message":"File watching is disabled","service":"filewatcher"}}
+{"name":"fs watch missing file","status":404,"body":{"_tag":"FileNotFoundError","path":"nope.txt","message":"File not found: nope.txt"}}
+{"name":"fs unwatch","status":204,"body":null}

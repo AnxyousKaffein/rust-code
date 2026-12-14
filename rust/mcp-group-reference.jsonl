@@ -1,0 +1,9 @@
+{"name":"mcp list","status":200,"body":[]}
+{"name":"mcp resource catalog","status":200,"body":{"resources":0,"templates":0}}
+{"name":"mcp remove missing","status":404,"body":{"_tag":"McpServerNotFoundError","server":"nope-server","message":"MCP server not found: nope-server"}}
+{"name":"mcp connect missing","status":404,"body":{"_tag":"McpServerNotFoundError","server":"nope-server","message":"MCP server not found: nope-server"}}
+{"name":"mcp disconnect missing","status":404,"body":{"_tag":"McpServerNotFoundError","server":"nope-server","message":"MCP server not found: nope-server"}}
+{"name":"mcp app resource missing server","status":404,"body":{"_tag":"McpServerNotFoundError","server":"nope-server","message":"MCP server not found: nope-server"}}
+{"name":"mcp app call missing server","status":403,"body":{"_tag":"ForbiddenError","message":"MCP server \"nope-server\" has no tool \"tool\" its app can call"}}
+{"name":"mcp app call missing session","status":403,"body":{"_tag":"ForbiddenError","message":"MCP server \"nope-server\" has no tool \"tool\" its app can call"}}
+{"name":"mcp client token refused","status":404,"body":null}

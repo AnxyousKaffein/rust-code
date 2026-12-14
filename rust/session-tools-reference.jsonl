@@ -1,0 +1,2 @@
+{"name":"tools executed","status":200,"body":{"assistants":2,"tool":"execute","echoed":true,"finalText":"Tool result received."}}
+{"name":"tools unauthorized","status":401,"body":{"_tag":"UnauthorizedError","message":"Authentication required"}}

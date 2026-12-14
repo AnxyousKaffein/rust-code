@@ -1,0 +1,3 @@
+{"name":"session move idle","status":204,"body":{"directory":true,"child":true}}
+{"name":"move missing directory","status":400,"body":{"_tag":"InvalidRequestError","message":"Directory does not exist: $ROOT/no-such-dir"}}
+{"name":"move missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}

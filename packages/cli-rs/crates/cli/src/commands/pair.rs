@@ -5,8 +5,7 @@ use std::time::Duration;
 
 use opencode_api::client::Client;
 use opencode_local::service_config::Info;
-use opencode_service::delegate;
-use opencode_service::ts_command::TsCommand;
+use opencode_service::tunnel;
 use opencode_ui::qr;
 use opencode_util::{bail, err, error};
 
@@ -36,12 +35,11 @@ pub fn run(_context: &Context, args: &PairArgs) -> error::Result<()> {
         if !consent(&local, &config, args.yes)? {
             return Ok(());
         }
-        // Changing the setting restarts the service, and the ensure below starts it again with the tunnel.
-        let child = delegate::enable_remote(&TsCommand::from_env())?;
-        match delegate::exit_code(crate::signals::wait_child("enable remote access", child, false)?) {
-            0 => {}
-            code => return Err(Exit(u8::try_from(code).unwrap_or(1)).into()),
-        }
+        // Rust-only: create the tunnel natively, stop the service and write the route;
+        // the ensure below starts it again with the tunnel.
+        block_on(super::service::enable_remote(&local))??;
+        block_on(local.stop())??;
+        local.config().apply(&opencode_local::service_config::Edit::Remote(true))?;
     }
     block_on(pair(&local, args))?
 }
@@ -182,7 +180,7 @@ fn consent(local: &Local, config: &Info, yes: bool) -> error::Result<bool> {
 async fn remote_url(local: &Local, client: &Client) -> error::Result<String> {
     let attempt = async || -> Option<String> {
         let route = local.config().read().ok()?.remote?.route;
-        let hostname = delegate::tunnel_hostname(&local.paths, &route).ok()??;
+        let hostname = tunnel::hostname(&local.paths, "default", &route).ok()??;
         let info = client.server_info().await.ok()?;
         info.urls.into_iter().find(|candidate| {
             opencode_api::js::parse_url(candidate).is_ok_and(|url| url.host_str() == Some(hostname.as_str()))

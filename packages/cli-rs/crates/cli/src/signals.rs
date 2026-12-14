@@ -82,6 +82,18 @@ pub fn park_during_shutdown() {
     }
 }
 
+/// A future that resolves when a signal starts teardown (SIGINT/SIGTERM). The managed service server
+/// parks on it instead of a stdin lease: graceful shutdown closes the listener and exits through the
+/// normal return path, while the teardown steps still run and the exit code is decided there.
+pub async fn shutdown_future() {
+    loop {
+        if SHUTDOWN.get().is_some_and(|shutdown| shutdown.started.load(Ordering::SeqCst)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[cfg(unix)]
 fn listen(shutdown: Arc<Shutdown>, hangup: bool) -> std::io::Result<()> {
     use tokio::signal::unix::{SignalKind, signal};

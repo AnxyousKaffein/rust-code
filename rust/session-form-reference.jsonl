@@ -1,0 +1,13 @@
+{"name":"form create","status":200,"body":{"id":"frm_fixed","title":"Survey","fields":2}}
+{"name":"form create conflict","status":409,"body":{"_tag":"ConflictError","message":"Form already exists: frm_fixed","resource":"frm_fixed"}}
+{"name":"form invalid fields","status":400,"body":{"_tag":"InvalidRequestError","message":"Duplicate form field key: dup","field":"fields"}}
+{"name":"form list pending","status":200,"body":{"ids":["frm_fixed"]}}
+{"name":"form get pending","status":200,"body":{"state":"pending"}}
+{"name":"form reply missing required","status":400,"body":{"_tag":"FormInvalidAnswerError","id":"frm_fixed","message":"Missing required form field: name"}}
+{"name":"form reply","status":204,"body":null}
+{"name":"form get answered","status":200,"body":{"state":"answered","name":"Ada"}}
+{"name":"form reply settled","status":409,"body":{"_tag":"FormAlreadySettledError","id":"frm_fixed","message":"Form already settled: frm_fixed"}}
+{"name":"form cancel","status":204,"body":null}
+{"name":"form get cancelled","status":200,"body":{"state":"cancelled","message":"user skipped"}}
+{"name":"form get missing","status":404,"body":{"_tag":"FormNotFoundError","id":"frm_missing","message":"Form not found: frm_missing"}}
+{"name":"form missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}

@@ -254,4 +254,18 @@ zmij_ecma build
 
 [optional]
 # Third-party crates only non-default features bring in, over normal, build and dev edges of the whole workspace
-# with --all-features. Empty: all optional features are on by default.
+# with --all-features.
+dyn-clone
+fallible-iterator
+fallible-streaming-iterator
+httpdate
+libsqlite3-sys build cc
+opencode-ai path
+pkg-config
+ref-cast build
+ref-cast-impl proc-macro
+rusqlite
+schemars
+schemars_derive proc-macro
+serde_derive_internals
+vcpkg

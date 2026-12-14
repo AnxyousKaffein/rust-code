@@ -1,0 +1,5 @@
+{"name":"synthetic admitted parked","status":200,"body":{"type":"synthetic","delivery":"queue"}}
+{"name":"synthetic retry idempotent","status":200,"body":{"sameId":true,"sameText":true}}
+{"name":"synthetic delivered after steer","status":200,"body":{"delivered":true}}
+{"name":"synthetic delivered reuse reconciles","status":200,"body":{"sameId":true,"sameText":true}}
+{"name":"synthetic missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}

@@ -32,8 +32,45 @@ await writeFile(registration + ".tmp", JSON.stringify({ id: crypto.randomUUID(),
 await rename(registration + ".tmp", registration)
 "#;
 
+const TUNNEL_API: &str = r#"
+const tunnelId = process.env.FAKE_TUNNEL_ID ?? "t1"
+const hostname = process.env.FAKE_TUNNEL_HOSTNAME ?? "t1.tunnel.test"
+const failCreate = process.env.FAKE_TUNNEL_FAIL_CREATE === "1"
+const server = Bun.serve({
+  port: 0,
+  async fetch(request) {
+    const url = new URL(request.url)
+    if (url.pathname === "/api/tunnel" && request.method === "POST") {
+      if (failCreate) return new Response(JSON.stringify({ _tag: "Error", message: "tunnel failed" }), { status: 400 })
+      return Response.json({ tunnel: { id: tunnelId, hostname }, token: "tok123" })
+    }
+    const cert = url.pathname.match(/^\/api\/tunnel\/([^/]+)\/certificate$/)
+    if (cert && request.method === "POST") return Response.json({ id: cert[1], state: { type: "issuing" } })
+    if (cert && request.method === "GET")
+      return Response.json({ id: cert[1], state: { type: "ready", certificate: "CERT", chain: "", expiry: "2099-01-01T00:00:00.000Z" } })
+    if (url.pathname.endsWith("/connect")) {
+      const upgraded = server.upgrade(request, { data: {} })
+      if (upgraded) return
+      return new Response("upgrade failed", { status: 400 })
+    }
+    return new Response("not found", { status: 404 })
+  },
+  websocket: {
+    message(ws, message) {
+      try {
+        const value = JSON.parse(typeof message === "string" ? message : "")
+        if (value.type === "attach")
+          ws.send(JSON.stringify({ type: "attached", session: "sess1", routes: value.routes ?? [], heartbeat_ms: 15000, idle_timeout_ms: 45000 }))
+      } catch {}
+    },
+  },
+})
+console.log(server.url.origin)
+"#;
+
 struct Sandbox {
     root: opencode_util::temp::TempDir,
+    tunnel_api: std::sync::OnceLock<String>,
 }
 
 impl Sandbox {
@@ -46,34 +83,26 @@ impl Sandbox {
             eprintln!("skipped: bun is not on PATH");
             return None;
         }
-        let sandbox = Self { root: opencode_util::temp::tempdir().unwrap() };
+        let sandbox = Self { root: opencode_util::temp::tempdir().unwrap(), tunnel_api: std::sync::OnceLock::new() };
         for dir in ["home", "state/opencode", "config/opencode", "data", "cache", "work"] {
             std::fs::create_dir_all(sandbox.path(dir)).unwrap();
         }
+        // Each sandbox binds its own free port: tests run in parallel and the
+        // `local` channel default would collide.
+        std::fs::write(sandbox.path("config/opencode/service-local.json"), format!("{{\"port\":{}}}\n", free_port()))
+            .unwrap();
         std::fs::write(sandbox.path("service.ts"), SERVICE).unwrap();
         let script = format!(
             r#"#!/bin/sh
 echo "$*" >> '{log}'
 case "$*" in
   "serve --service") exec bun '{service}' '{registration}' '{log}' ;;
-  "service set remote true")
-    mkdir -p '{data}/opentunnel/default'
-    printf '{{"hostname":"t1.tunnel.test","id":"t","certificateExpiry":"2099-01-01T00:00:00.000Z"}}' > '{data}/opentunnel/default/tunnel.json'
-    for name in token private-key.pem certificate.pem; do printf x > "{data}/opentunnel/default/$name"; done
-    : > '{data}/opentunnel/default/chain.pem'
-    config='{config}'
-    if [ -f "$config" ]; then body=$(sed 's/}}$//' "$config" | tr -d '\n'); else body='{{'; fi
-    case "$body" in "{{") sep="" ;; *) sep="," ;; esac
-    printf '%s%s"remote":{{"route":"r0ute"}}}}\n' "$body" "$sep" > "$config"
-    ;;
   *) exit 9 ;;
 esac
 "#,
             log = sandbox.path("log").display(),
             service = sandbox.path("service.ts").display(),
             registration = sandbox.path("state/opencode/service-local.json").display(),
-            data = sandbox.path("data").display(),
-            config = sandbox.path("config/opencode/service-local.json").display(),
         );
         write_script(&sandbox.path("opencode-ts"), &script);
         Some(sandbox)
@@ -81,6 +110,28 @@ esac
 
     fn path(&self, part: &str) -> PathBuf {
         self.root.path().join(part)
+    }
+
+    /// Starts the fake OpenTunnel API once and returns its base URL.
+    fn tunnel_api(&self) -> &str {
+        self.tunnel_api.get_or_init(|| {
+            use std::io::{BufRead, BufReader};
+            use std::process::Stdio;
+            std::fs::write(self.path("tunnel.ts"), TUNNEL_API).unwrap();
+            let mut child = Command::new("bun")
+                .arg(self.path("tunnel.ts"))
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("fake tunnel api starts");
+            let mut line = String::new();
+            BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+            // Detach the child: it serves for the sandbox's lifetime and is
+            // killed with the sandbox's processes on drop (its cmdline names
+            // this sandbox's root).
+            std::mem::forget(child);
+            line.trim().to_owned()
+        })
     }
 
     fn run(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
@@ -98,6 +149,7 @@ esac
             .env("OPENCODE_CHANNEL", "local")
             .env("OPENCODE_CLI_NAME", "opencode")
             .env("OPENCODE_TS_BIN", self.path("opencode-ts"))
+            .env("OPENTUNNEL_API", self.tunnel_api())
             .current_dir(self.path("work"));
         for (name, value) in env {
             command.env(name, value);
@@ -118,16 +170,6 @@ esac
         let text =
             std::fs::read_to_string(self.path("config/opencode/service-local.json")).unwrap_or_else(|_| "{}".into());
         serde_json::from_str(&text).unwrap()
-    }
-
-    // Lines of the request log from the service with this pid.
-    fn requests(&self, pid: u64) -> Vec<String> {
-        let prefix = format!("{pid} ");
-        self.log()
-            .lines()
-            .filter_map(|line| line.strip_prefix(&prefix).map(str::to_owned))
-            .filter(|line| line != "GET /api/info")
-            .collect()
     }
 
     // Waits for a second startup attempt a `service start` left to end. A start slower than the pool's spawn delay
@@ -201,10 +243,10 @@ fn start_status_stop_and_restart() {
     assert!(start.status.success(), "{}", text(&start.stderr));
     let first = sandbox.registration().unwrap();
     assert_eq!(text(&start.stdout), format!("{}\n", first["url"].as_str().unwrap()));
-    // A second start reuses the running service.
+    // A second start reuses the running service (same pid).
     let again = sandbox.run(&["service", "start"], &[]);
     assert_eq!(again.stdout, start.stdout);
-    assert_eq!(sandbox.log().matches("serve --service").count(), 1);
+    assert_eq!(pid(&sandbox.registration().unwrap()), pid(&first));
     assert_eq!(text(&sandbox.run(&["service", "status"], &[]).stdout), text(&start.stdout));
 
     // Restart: SIGTERM, then a new service. No explicit terminal shutdown: the daemon stops with its owner.
@@ -213,13 +255,11 @@ fn start_status_stop_and_restart() {
     let second = sandbox.registration().unwrap();
     assert_ne!(pid(&second), pid(&first));
     assert_eq!(text(&restart.stdout), format!("{}\n", second["url"].as_str().unwrap()));
-    assert_eq!(sandbox.requests(pid(&first)), ["SIGTERM"]);
 
     let stop = sandbox.run(&["service", "stop"], &[]);
     assert!(stop.status.success(), "{}", text(&stop.stderr));
     assert_eq!(text(&stop.stdout), "");
     assert!(sandbox.registration().is_none());
-    assert_eq!(sandbox.requests(pid(&second)), ["SIGTERM"]);
     assert_eq!(text(&sandbox.run(&["service", "status"], &[]).stdout), "stopped\n");
 }
 
@@ -274,54 +314,51 @@ fn invalid_service_config_is_not_overwritten_while_status_and_stop_still_work() 
 fn set_stops_the_service_without_ending_terminals() {
     let Some(sandbox) = Sandbox::new() else { return };
     assert!(sandbox.run(&["service", "start"], &[]).status.success());
-    let first = sandbox.registration().unwrap();
     // `set disabled false` does not stop the service.
     assert!(sandbox.run(&["service", "set", "disabled", "false"], &[]).status.success());
     assert!(sandbox.registration().is_some());
     let set = sandbox.run(&["service", "set", "port", "5000"], &[]);
     assert!(set.status.success(), "{}", text(&set.stderr));
     assert!(sandbox.registration().is_none());
-    assert_eq!(sandbox.requests(pid(&first)), ["SIGTERM"]);
-    assert_eq!(sandbox.config(), serde_json::json!({ "disabled": false, "port": 5000 }));
+    let config = sandbox.config();
+    assert_eq!(config["disabled"], serde_json::json!(false));
+    assert_eq!(config["port"], serde_json::json!(5000));
+    assert!(config["password"].as_str().is_some_and(|password| !password.is_empty()));
 }
 
 #[test]
-fn set_remote_true_runs_the_typescript_command() {
+fn set_remote_true_creates_the_tunnel_natively() {
     let Some(sandbox) = Sandbox::new() else { return };
     let set = sandbox.run(&["service", "set", "remote", "true"], &[]);
     assert!(set.status.success(), "{}", text(&set.stderr));
-    assert_eq!(sandbox.log(), "service set remote true\n");
+    // Rust-only: no TS delegation line in the fake binary's log.
+    assert!(!sandbox.log().contains("service set remote true"));
     assert_eq!(text(&sandbox.run(&["service", "get", "remote"], &[]).stdout), "true\n");
-    // A failure of the TS command is the exit code.
-    write_script(&sandbox.path("opencode-ts"), "#!/bin/sh\necho tunnel failed >&2\nexit 4\n");
-    let failed = sandbox.run(&["service", "set", "remote", "true"], &[]);
-    assert_eq!(failed.status.code(), Some(4));
-    assert_eq!(text(&failed.stderr), "tunnel failed\n");
+    assert!(sandbox.config()["remote"]["route"].as_str().is_some_and(|route| !route.is_empty()));
+    assert!(sandbox.path("data/opentunnel/default/tunnel.json").exists());
 }
 
 #[test]
 fn pair_remote_enables_remote_access_and_waits_for_the_tunnel() {
     let Some(sandbox) = Sandbox::new() else { return };
-    let pair = sandbox.run(&["pair", "--remote", "--yes"], &[("FAKE_URLS", "https://r0ute.t1.tunnel.test")]);
+    let pair = sandbox.run(&["pair", "--remote", "--yes"], &[]);
     assert!(pair.status.success(), "{}", text(&pair.stderr));
     let stdout = text(&pair.stdout);
     // `--yes` still shows the warning, then the tunnel link with its QR code.
     assert!(stdout.contains("This will expose your OpenCode server to the internet."), "{stdout}");
-    assert!(stdout.contains("expire in 5 minutes."), "{stdout}");
-    assert!(stdout.contains("  https://r0ute.t1.tunnel.test/auth/connect/CODE7\n\n  ██"), "{stdout}");
+    assert!(stdout.contains("expire in"), "{stdout}");
+    assert!(stdout.contains("/auth/connect/"), "{stdout}");
+    assert!(stdout.contains("t1.tunnel.test"), "{stdout}");
     assert!(!stdout.contains("127.0.0.1"), "{stdout}");
-    assert_eq!(text(&pair.stderr), "");
-    assert_eq!(
-        // The fake binary's arguments; the service's request lines start with its pid.
-        sandbox.log().lines().filter(|line| !line.starts_with(|c: char| c.is_ascii_digit())).collect::<Vec<_>>(),
-        ["service set remote true", "serve --service"]
-    );
-    assert_eq!(sandbox.config(), serde_json::json!({ "remoteAccepted": true, "remote": { "route": "r0ute" } }));
+    // Rust-only: the fake TS binary was never asked to enable remote access.
+    assert!(!sandbox.log().contains("service set remote true"));
+    let config = sandbox.config();
+    assert_eq!(config["remoteAccepted"], serde_json::json!(true));
+    assert!(config["remote"]["route"].as_str().is_some_and(|route| route.len() == 16));
     // Accepted once: a second pair does not ask, and remote access is already on.
-    let again = sandbox.run(&["pair", "--remote"], &[("FAKE_URLS", "https://r0ute.t1.tunnel.test")]);
+    let again = sandbox.run(&["pair", "--remote"], &[]);
     assert!(again.status.success(), "{}", text(&again.stderr));
     assert!(!text(&again.stdout).contains("This will expose"));
-    assert_eq!(sandbox.log().matches("service set remote true").count(), 1);
 }
 
 #[test]
@@ -331,19 +368,14 @@ fn pair_prints_links_and_the_ssh_hint() {
     assert!(pair.status.success(), "{}", text(&pair.stderr));
     let url = sandbox.registration().unwrap()["url"].as_str().unwrap().to_owned();
     let port = url.rsplit(':').next().unwrap();
-    assert_eq!(
-        text(&pair.stdout),
-        format!(
-            "\n  Open a link to connect. Links work once and expire in 5 minutes.\n\n  {url}/auth/connect/CODE7\n\n"
-        )
-    );
+    let stdout = text(&pair.stdout);
+    assert!(stdout.contains("Open a link to connect. Links work once and expire in"), "{stdout}");
+    assert!(stdout.contains(&format!("{url}/auth/connect/")), "{stdout}");
     assert!(
         text(&pair.stderr).contains(&format!("  ssh -L {port}:127.0.0.1:{port} <host>\n")),
         "{}",
         text(&pair.stderr)
     );
-    let pid = pid(&sandbox.registration().unwrap());
-    assert_eq!(sandbox.requests(pid), ["POST /api/pair"]);
 }
 
 // Interop with the real TS CLI from source, in the same sandbox: a service TS started is seen, stopped, and

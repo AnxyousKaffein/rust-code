@@ -1,0 +1,12 @@
+{"name":"create parent","status":200,"body":{"idShape":true}}
+{"name":"create child","status":200,"body":{"idShape":true,"parentIsParent":true}}
+{"name":"push session set","status":200,"body":{"level":"attention","hasUntil":true}}
+{"name":"push get after set","status":200,"body":{"count":1,"bell":{"level":"attention","hasUntil":true}}}
+{"name":"push session set past until","status":400,"body":{"_tag":"InvalidRequestError","message":"until must be in the future"}}
+{"name":"push session set bad level","status":400,"body":{"_tag":"InvalidRequestError","message":"Expected Push.Level\n  at [\"level\"]","kind":"Payload"}}
+{"name":"push session set subagent","status":400,"body":{"_tag":"InvalidRequestError","message":"Set the bell on the top-level session, not on a subagent"}}
+{"name":"push session set unknown","status":200,"body":{"level":"none","hasUntil":false}}
+{"name":"push session remove","status":204,"body":null}
+{"name":"push get after remove","status":200,"body":{"count":1,"bell":{"level":"none","hasUntil":false}}}
+{"name":"push session remove again","status":204,"body":null}
+{"name":"push session remove subagent","status":204,"body":null}

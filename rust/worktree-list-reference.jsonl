@@ -1,0 +1,2 @@
+{"name":"worktree list empty","status":200,"body":{"count":0}}
+{"name":"worktree list missing project","status":404,"body":{"_tag":"ProjectNotFoundError","projectID":"prj_missing_fixture","message":"Project not found: prj_missing_fixture"}}

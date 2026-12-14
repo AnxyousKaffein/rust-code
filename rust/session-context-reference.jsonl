@@ -1,0 +1,2 @@
+{"name":"context list","status":200,"body":{"types":["user","assistant","assistant","idle"]}}
+{"name":"context missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}

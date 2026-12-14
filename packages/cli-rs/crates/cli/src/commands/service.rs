@@ -14,17 +14,16 @@ use opencode_local::paths::Paths;
 use opencode_local::registration;
 use opencode_local::service_config::{Edit, ServiceConfig};
 use opencode_service::connect::{self, Env};
-use opencode_service::delegate;
 use opencode_service::discover::{self, Found};
 use opencode_service::probe::{self, Decision};
 use opencode_service::stop::{self, Poll, Pty};
-use opencode_service::ts_command::TsCommand;
+use opencode_service::tunnel;
 use opencode_util::{bail, error};
 
 use super::Context;
 use super::client::block_on;
 use crate::args::{ServiceArgs, ServiceCommand};
-use crate::output::{Exit, print};
+use crate::output::print;
 
 pub fn run(_context: &Context, args: &ServiceArgs) -> error::Result<()> {
     let Some(command) = &args.command else { return crate::help::print(&["service"]) };
@@ -49,14 +48,13 @@ pub fn run(_context: &Context, args: &ServiceArgs) -> error::Result<()> {
             if edit.needs_tunnel() {
                 block_on(local.assert_remote_allowed(None))??;
                 local.config().read()?;
-                // The TS command creates the tunnel in the foreground, then stops the service and writes
-                // the route; a tunnel that cannot be created leaves remote access off.
-                let child = delegate::enable_remote(&TsCommand::from_env())?;
-                let status = crate::signals::wait_child("enable remote access", child, false)?;
-                return match delegate::exit_code(status) {
-                    0 => Ok(()),
-                    code => Err(Exit(u8::try_from(code).unwrap_or(1)).into()),
-                };
+                // Rust-only: create the tunnel natively in the foreground, then stop the
+                // service and write the route (as TS `RemoteTunnel.ensure` + `set` do);
+                // a tunnel that cannot be created leaves remote access off.
+                block_on(enable_remote(&local))??;
+                block_on(local.stop())??;
+                local.config().apply(&edit)?;
+                return Ok(());
             }
             local.edit(&edit)
         }
@@ -158,6 +156,23 @@ impl Local {
 
     fn file(&self) -> PathBuf {
         registration::Files::new(&self.paths, &self.channel).file
+    }
+}
+
+/// `RemoteTunnel.ensure`: creates the shared tunnel in the foreground (5-minute timeout),
+/// printing the setup line when the device has none yet. Rust-only; no TS SDK.
+pub(crate) async fn enable_remote(local: &Local) -> error::Result<()> {
+    let api = tunnel::api_base();
+    let existing = tunnel::load(&local.paths, "default").ok().flatten();
+    if existing.is_none() {
+        eprintln!("Setting up remote access; this can take a minute...");
+    }
+    let ensured =
+        tokio::time::timeout(std::time::Duration::from_secs(300), tunnel::ensure(&local.paths, "default", &api)).await;
+    match ensured {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(error)) => Err(error::Error::msg(error.to_string())),
+        Err(_) => bail!("Timed out creating the remote access tunnel; run the command again to resume"),
     }
 }
 

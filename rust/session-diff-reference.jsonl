@@ -1,0 +1,5 @@
+{"name":"session diff empty without snapshots","status":200,"body":{"count":0}}
+{"name":"diff from not user","status":400,"body":{"_tag":"InvalidRequestError","field":"from","message":"Message <assistant> is not a user message"}}
+{"name":"diff missing message","status":404,"body":{"_tag":"MessageNotFoundError","sessionID":"ses_diff_fixture","messageID":"msg_missing_fixture","message":"Message not found: msg_missing_fixture"}}
+{"name":"diff same turn","status":200,"body":{"count":0}}
+{"name":"diff missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}

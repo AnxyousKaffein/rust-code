@@ -1,0 +1,3 @@
+{"name":"vcs init unknown provider","status":400,"body":{"_tag":"InvalidRequestError","message":"Unknown VCS provider","field":"provider"}}
+{"name":"vcs init git","status":204,"body":{"gitCreated":true}}
+{"name":"vcs init conflict","status":409,"body":{"_tag":"ConflictError","message":"Project already has version control","resource":"$ROOT/plain-init"}}

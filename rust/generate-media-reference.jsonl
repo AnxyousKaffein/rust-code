@@ -1,0 +1,7 @@
+{"name":"generate image fixture model","status":404,"body":{"tag":"ModelNotFoundError"}}
+{"name":"generate transcription fixture model","status":404,"body":{"tag":"ModelNotFoundError"}}
+{"name":"generate decisions fixture model","status":404,"body":{"tag":"ModelNotFoundError"}}
+{"name":"generate decisions duplicate names","status":400,"body":{"_tag":"InvalidRequestError","message":"Decision question names must be unique","field":"questions"}}
+{"name":"generate video fixture model","status":404,"body":{"tag":"ModelNotFoundError"}}
+{"name":"generate image missing model","status":404,"body":{"_tag":"ModelNotFoundError","providerID":"nope-provider","modelID":"nope-model","message":"Model not found: nope-provider/nope-model"}}
+{"name":"generate video get missing","status":404,"body":{"_tag":"VideoNotFoundError","videoID":"video_abcdef012345abcdefghijklmn","message":"Video not found: video_abcdef012345abcdefghijklmn"}}

@@ -1,0 +1,9 @@
+{"name":"read full","status":200,"body":{"text":"Hello, fixture world!\n","hasEtag":true,"contentType":"text/plain"}}
+{"name":"read range","status":206,"body":{"text":"fixture","contentRange":"bytes 7-13/22"}}
+{"name":"read suffix range","status":206,"body":{"text":"orld!\n"}}
+{"name":"read unsatisfiable","status":416,"body":{"contentRange":"bytes */22"}}
+{"name":"read not modified","status":304,"body":{"empty":true}}
+{"name":"read missing","status":404,"body":{"_tag":"FileNotFoundError","path":"nope.txt","message":"File not found: nope.txt"}}
+{"name":"read escape confined","status":404,"body":{"_tag":"FileNotFoundError","path":"/etc/passwd","message":"File not found: /etc/passwd"}}
+{"name":"find main file","status":200,"body":{"paths":["src/main.ts"]}}
+{"name":"find src mixed","status":200,"body":{"paths":["src/","src/util.ts","src/main.ts"]}}

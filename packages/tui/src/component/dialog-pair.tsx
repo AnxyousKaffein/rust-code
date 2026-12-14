@@ -1,14 +1,19 @@
+import type { OpenCodeClient } from "@opencode/client"
 import { TextAttributes } from "@opentui/core"
 import { useTerminalDimensions } from "../util/terminal-dimensions"
 import { createMemo, createResource, createSignal, For, Show } from "solid-js"
-import { renderUnicodeCompact } from "@opencode/util/qr"
+import type { renderUnicodeCompact } from "@opencode/util/qr"
 import { useClient } from "../context/client"
 import { useTheme } from "../context/theme"
 import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
 import { Link } from "../ui/link"
 import { errorMessage } from "../util/error"
+import loadPairQr from "./pair-qr-binding"
 
-export function DialogPair() {
+export function DialogPair(props: {
+  server?: Pick<OpenCodeClient["server"], "info" | "pair">
+  renderQr?: typeof renderUnicodeCompact
+}) {
   const client = useClient()
   const dialog = useDialog()
   const dimensions = useTerminalDimensions()
@@ -18,14 +23,18 @@ export function DialogPair() {
   dialog.setSize("large")
   dialog.setCentered(true)
 
-  const [info] = createResource(() =>
-    Promise.all([client.api.server.info(), client.api.server.pair()])
-      .then(([server, pairing]) => {
+  const [info] = createResource(() => {
+    const api = props.server ?? client.api.server
+    return Promise.all([api.info(), api.pair()])
+      .then(async ([server, pairing]) => {
         const link = (url: string) => new URL(`/auth/connect/${pairing.code}`, url).href
         const local = server.urls[0] ? new URL(server.urls[0]) : undefined
         if (local) local.hostname = "localhost"
+        const links = server.urls.map(link)
+        const qr = links[0] ? await renderPairQr(links[0], props.renderQr) : undefined
         return {
-          links: server.urls.map(link),
+          links,
+          qr,
           localhost: local ? link(local.href) : undefined,
           minutes: Math.round(pairing.expires_in / 60),
           loopback: server.urls.some((url) => ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname)),
@@ -34,8 +43,8 @@ export function DialogPair() {
       .catch((error) => {
         setLoadError(error)
         return undefined
-      }),
-  )
+      })
+  })
   const horizontal = createMemo(() => dimensions().width >= 96)
   const content = () => {
     const value = info()
@@ -78,8 +87,9 @@ export function DialogPair() {
           flexShrink={0}
           alignItems={horizontal() ? "flex-end" : "center"}
         >
-          <Show when={value.links[0]}>
-            {(url) => <text fg={theme.text.base}>{renderUnicodeCompact(url(), { border: 1 })}</text>}
+          <Show when={value.qr?.text}>{(qr) => <text fg={theme.text.base}>{qr()}</text>}</Show>
+          <Show when={value.qr?.error}>
+            {(error) => <text fg={theme.text.feedback.error.base}>Could not render pairing QR: {error()}</text>}
           </Show>
         </box>
       </box>
@@ -120,4 +130,13 @@ export function DialogPair() {
       </Show>
     </DialogLayout>
   )
+}
+
+async function renderPairQr(url: string, override?: typeof renderUnicodeCompact) {
+  try {
+    const render = override ?? (await loadPairQr())
+    return { text: render(url, { border: 1 }) }
+  } catch (error) {
+    return { error: errorMessage(error) }
+  }
 }

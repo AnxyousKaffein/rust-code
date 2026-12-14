@@ -1,0 +1,3 @@
+{"name":"voice session unknown model","status":400,"body":{"_tag":"InvalidRequestError","startsWithUnsupported":true,"listsNoneOrModels":true}}
+{"name":"voice session no credential","status":503,"body":{"_tag":"ServiceUnavailableError","message":"Voice needs an xAI API key on the server (a stored key or XAI_API_KEY).","service":"xai"}}
+{"name":"voice session bad transport","status":503,"body":{"_tag":"ServiceUnavailableError","message":"Voice needs an xAI API key on the server (a stored key or XAI_API_KEY).","service":"xai"}}

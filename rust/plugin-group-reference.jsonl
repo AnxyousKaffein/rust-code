@@ -1,0 +1,7 @@
+{"name":"plugin list","status":200,"body":{"count":111}}
+{"name":"plugin gui missing","status":404,"body":{"_tag":"PluginNotFoundError","pluginID":"nope-plugin","message":"No active plugin with a ./gui-experimental bundle: nope-plugin"}}
+{"name":"plugin check empty","status":200,"body":{"count":111}}
+{"name":"plugin check unknown target","status":400,"body":{"_tag":"InvalidRequestError","message":"Plugin package is not in the current server inventory: nope-package","field":"target"}}
+{"name":"plugin update empty","status":204,"body":null}
+{"name":"plugin update unknown","status":400,"body":{"_tag":"InvalidRequestError","message":"Plugin packages are not in the current server inventory: nope-package","field":"targets"}}
+{"name":"form list global empty","status":200,"body":{"count":0}}

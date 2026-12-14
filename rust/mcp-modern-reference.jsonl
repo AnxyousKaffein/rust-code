@@ -1,0 +1,6 @@
+{"name":"mcp dying add","status":204,"body":null}
+{"name":"mcp dying list","status":200,"body":[{"name":"dying-fixture","status":{"status":"connected"}}]}
+{"name":"mcp modern add","status":204,"body":null}
+{"name":"mcp modern list","status":200,"body":[{"name":"modern-fixture","status":{"status":"connected"},"title":null}]}
+{"name":"mcp modern catalog","status":200,"body":{"resources":[{"server":"modern-fixture","name":"a","uri":"modern://a"}],"templates":[]}}
+{"name":"mcp modern wire","status":200,"body":{"initialized":false,"discovered":true}}

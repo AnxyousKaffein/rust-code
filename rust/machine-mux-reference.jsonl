@@ -1,0 +1,6 @@
+{"name":"mux welcome","status":200,"body":{"welcome":"muxbox"}}
+{"name":"mux home settings first","status":200,"body":{"kind":1,"channelID":0,"version":1,"controlCredit":524288,"maxBulkPayload":65514,"channels":["bulk-read","bulk-write"]}}
+{"name":"mux update rpc ok","status":200,"body":{"data":{"machine":"muxbox","version":"0.3.0","state":"draining","runningProcesses":3}}}
+{"name":"mux update rpc refused","status":409,"body":{"_tag":"ConflictError","message":"muxbox's worker did not update: worker is busy","resource":"muxbox"}}
+{"name":"mux worker update count","status":200,"body":{"count":2}}
+{"name":"mux list online","status":200,"body":[{"id":"muxbox","type":"online"}]}

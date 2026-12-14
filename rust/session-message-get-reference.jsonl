@@ -1,0 +1,3 @@
+{"name":"message get one","status":200,"body":{"idMatches":true,"type":"assistant"}}
+{"name":"message get missing message","status":404,"body":{"_tag":"MessageNotFoundError","sessionID":"ses_message_get_fixture","messageID":"msg_missing_fixture","message":"Message not found: msg_missing_fixture"}}
+{"name":"message get missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}

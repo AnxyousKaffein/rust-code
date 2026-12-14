@@ -1,0 +1,3 @@
+{"name":"websearch providers","status":200,"body":[]}
+{"name":"websearch query requires provider","status":400,"body":{"_tag":"InvalidRequestError","message":"Web search provider is required","kind":"websearch_provider_required","field":"providerID"}}
+{"name":"websearch query unknown provider","status":400,"body":{"_tag":"InvalidRequestError","message":"Web search provider not found: nope-provider","kind":"websearch_provider_not_found","field":"providerID"}}

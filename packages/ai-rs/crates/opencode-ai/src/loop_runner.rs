@@ -34,12 +34,16 @@ pub struct LoopState<'a> {
 
 type UntilPredicate = Arc<dyn Fn(&LoopState<'_>) -> bool + Send + Sync>;
 
+/// Live progress sink for tool execution: receives `(call id, metadata)` updates.
+pub type ToolProgressSink = std::sync::Arc<dyn Fn(String, serde_json::Value) + Send + Sync>;
+
 /// Options controlling [`Client::agent_loop`].
 #[derive(Clone, Default)]
 pub struct LoopOptions {
     pub(crate) until: Option<UntilPredicate>,
     pub(crate) extra_tools: Vec<Tool>,
     pub(crate) run_options: RunOptions,
+    pub(crate) progress: Option<ToolProgressSink>,
 }
 
 impl LoopOptions {
@@ -79,6 +83,12 @@ impl LoopOptions {
     /// Convenience helper attaching per-call HTTP middleware to each step in the loop.
     pub fn middleware(mut self, middleware: Arc<dyn HttpMiddleware>) -> Self {
         self.run_options = self.run_options.middleware(middleware);
+        self
+    }
+
+    /// Attach a live progress sink receiving `(call id, metadata)` from tools that report updates.
+    pub fn progress(mut self, sink: ToolProgressSink) -> Self {
+        self.progress = Some(sink);
         self
     }
 }
@@ -766,6 +776,7 @@ struct LoopDriver {
     tools: Vec<Tool>,
     until: Option<UntilPredicate>,
     run_options: RunOptions,
+    progress: Option<ToolProgressSink>,
     steps: Vec<TextResponse>,
     total_usage: Option<Usage>,
     pending: VecDeque<StreamEvent>,
@@ -785,6 +796,7 @@ pub(crate) fn drive_loop(
         tools,
         until: options.until,
         run_options: options.run_options,
+        progress: options.progress,
         steps: Vec::new(),
         total_usage: None,
         pending: VecDeque::new(),
@@ -940,7 +952,7 @@ pub(crate) fn drive_loop(
                     }
                 }
                 LoopPhase::RunTools(step) => {
-                    let mut results = match ToolRuntime::run_tools(&drv.tools, &step.calls).await {
+                    let mut results = match ToolRuntime::run_tools_with_progress(&drv.tools, &step.calls, drv.progress.as_ref()).await {
                         Ok(r) => r,
                         Err(err) => {
                             drv.phase = LoopPhase::Done;

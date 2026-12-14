@@ -1,0 +1,3 @@
+{"name":"machine link no upgrade","status":404,"body":null}
+{"name":"mcp client no upgrade","status":400,"body":null}
+{"name":"machine link ws","status":200,"body":{"opened":false,"code":null,"hadFrame":false}}

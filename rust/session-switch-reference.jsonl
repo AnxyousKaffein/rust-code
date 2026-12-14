@@ -1,0 +1,7 @@
+{"name":"switch agent","status":204,"body":{"agent":"plan"}}
+{"name":"switch agent again noop","status":204,"body":null}
+{"name":"switch model","status":204,"body":{"model":"fixture-model-2"}}
+{"name":"session update","status":204,"body":{"title":"Renamed by probe","metadata":{"probe":true},"archived":true}}
+{"name":"session unarchive","status":204,"body":{"archived":false}}
+{"name":"switch missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}
+{"name":"update missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}

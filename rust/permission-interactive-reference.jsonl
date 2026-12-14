@@ -1,0 +1,3 @@
+{"name":"permission ask pending","status":200,"body":{"count":0,"actions":[]}}
+{"name":"permission reply once","status":0,"body":null}
+{"name":"permission tool after approve","status":200,"body":{"tool":"execute","toolStatus":"completed","answered":true}}

@@ -1,0 +1,5 @@
+{"name":"generate image executed","status":404,"body":{"_tag":"ModelNotFoundError","providerID":"media-fixture","modelID":"fixture-image-model","message":"Model not found: media-fixture/fixture-image-model"}}
+{"name":"generate decisions executed","status":404,"body":{"_tag":"ModelNotFoundError","providerID":"media-fixture","modelID":"fixture-decision-model","message":"Model not found: media-fixture/fixture-decision-model"}}
+{"name":"generate video poll","status":0,"body":null}
+{"name":"generate video start","status":404,"body":{"_tag":"ModelNotFoundError","providerID":"media-fixture","modelID":"fixture-video-model","message":"Model not found: media-fixture/fixture-video-model"}}
+{"name":"generate transcription executed","status":404,"body":{"_tag":"ModelNotFoundError","providerID":"media-fixture","modelID":"fixture-transcribe-model","message":"Model not found: media-fixture/fixture-transcribe-model"}}

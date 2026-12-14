@@ -1,0 +1,8 @@
+{"name":"command run","status":204,"body":null}
+{"name":"command persisted","status":200,"body":{"expanded":true,"answered":true}}
+{"name":"command missing command","status":404,"body":{"_tag":"CommandNotFoundError","command":"nope-missing","message":"Command not found: nope-missing"}}
+{"name":"command missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}
+{"name":"command switcher run","status":204,"body":null}
+{"name":"command switcher applied","status":200,"body":{"agent":"build","model":"session-fixture/fixture-model"}}
+{"name":"command subagent run","status":204,"body":null}
+{"name":"command subagent child","status":200,"body":{"hasChild":true,"parentIsSelf":true,"agent":"build"}}

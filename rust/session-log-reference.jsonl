@@ -1,0 +1,3 @@
+{"name":"log synced marker","status":200,"body":{"synced":1,"syncedSeq":0,"replayed":0}}
+{"name":"log after beyond end","status":200,"body":{"synced":1,"replayed":0}}
+{"name":"log missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}

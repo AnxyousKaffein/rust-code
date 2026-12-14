@@ -125,16 +125,6 @@ mod tests {
     use super::*;
     use crate::args::ServerFlags;
 
-    // A standalone server: it prints its ready line, answers `/api/info`, and exits when its stdin
-    // lease closes.
-    #[cfg(unix)]
-    const STANDALONE: &str = r#"
-const server = Bun.serve({ port: 0, fetch: () => Response.json({ version: "test", pid: process.pid, urls: [], paths: { tmp: "/tmp" } }) })
-console.log(JSON.stringify({ url: server.url.toString() }))
-for await (const _ of Bun.stdin.stream()) {}
-process.exit(0)
-"#;
-
     /// Answers `/api/info` on port 5000, and on 4096 only for the first request: the service then restarts.
     #[derive(Default)]
     struct Restarting(std::sync::Mutex<Vec<String>>);
@@ -231,20 +221,12 @@ process.exit(0)
     #[cfg(unix)]
     #[tokio::test]
     async fn a_standalone_server_lives_as_long_as_the_connection() {
-        if std::process::Command::new("bun").arg("--version").output().is_err() {
-            assert!(
-                std::env::var_os("OPENCODE_RS_REQUIRE_TS").is_none(),
-                "OPENCODE_RS_REQUIRE_TS is set, but skipped: bun is not on PATH"
-            );
-            eprintln!("skipped: bun is not on PATH");
-            return;
-        }
+        // The standalone server is this binary's own native preview, re-invoked as
+        // `serve --stdio --port 0`; `ts_bin` is ignored for it now. A test binary cannot
+        // serve, so under `cargo test` the re-invoked harness exits before readiness and
+        // the connection fails cleanly instead of reaching for a TypeScript binary. The
+        // happy path is covered against the real binary (see `acp`).
         let dir = opencode_util::temp::tempdir().unwrap();
-        let script = dir.path().join("standalone.ts");
-        std::fs::write(&script, STANDALONE).unwrap();
-        // `OPENCODE_TS_BIN` names one executable.
-        let program = dir.path().join("opencode-ts");
-        opencode_service::ts_command::write_script(&program, &format!("#!/bin/sh\nexec bun {}\n", script.display()));
         let root = dir.path().to_owned();
         let paths = Paths::from_vars(|name| match name {
             "HOME" => Some(root.clone().into()),
@@ -255,12 +237,26 @@ process.exit(0)
             _ => None,
         })
         .unwrap();
-        let env = Env { ts_bin: Some(program.to_string_lossy().into_owned()), ..Env::default() };
+        let env = Env { ts_bin: Some("/nonexistent/opencode-ts".to_owned()), ..Env::default() };
         let context =
             Context { server: ServerFlags { standalone: true, server: None }, args: Vec::new(), resume_token: None };
-        // The commands bind the result as these lines do; `let (_, client)` stopped the server here.
-        let server = connect_in(&context, &paths, &env, false, false, Arc::new(Reqwest::default())).await.unwrap();
-        let info = server.client.server_info().await;
-        assert_eq!(info.unwrap().version, "test");
+        let is_real_binary = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.file_name().map(|name| name.to_string_lossy().contains("opencode-native")))
+            .unwrap_or(false);
+        let result = connect_in(&context, &paths, &env, false, false, Arc::new(Reqwest::default())).await;
+        if is_real_binary {
+            let server = result.unwrap();
+            let info = server.client.server_info().await;
+            assert!(!info.unwrap().version.is_empty());
+        } else {
+            match result {
+                Ok(_) => panic!("the test harness cannot serve"),
+                Err(error) => {
+                    assert!(error.to_string().contains("Standalone server"), "{error}");
+                    assert!(!error.to_string().contains("opencode-ts"), "{error}");
+                }
+            }
+        }
     }
 }

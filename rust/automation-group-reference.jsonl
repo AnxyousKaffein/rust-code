@@ -1,0 +1,18 @@
+{"name":"automation list empty","status":200,"body":{"count":0}}
+{"name":"automation get missing","status":404,"body":{"_tag":"AutomationNotFoundError","automationID":"aut_missing","message":"Automation not found: aut_missing"}}
+{"name":"automation pause missing","status":404,"body":{"_tag":"AutomationNotFoundError","automationID":"aut_missing","message":"Automation not found: aut_missing"}}
+{"name":"automation create","status":200,"body":{"hasID":true,"prefix":true}}
+{"name":"automation get created","status":200,"body":{"sameID":true,"name":"Fixture automation"}}
+{"name":"automation pause","status":200,"body":{"status":"paused"}}
+{"name":"automation resume","status":200,"body":{"status":"active"}}
+{"name":"automation run prompt","status":200,"body":{"runCount":1,"lastOutcome":"fired","status":"active"}}
+{"name":"automation run prompt delivered","status":200,"body":{"texts":[]}}
+{"name":"automation run shell","status":200,"body":{"runCount":1,"lastOutcome":null,"lastOutput":null,"status":"active"}}
+{"name":"automation run shell settled","status":200,"body":{"lastOutcome":"fired","lastOutput":"Exit code: 0\nshell-run-marker"}}
+{"name":"automation scheduler fired","status":200,"body":{"runCountAtLeast1":false,"lastOutcome":null}}
+{"name":"automation run code","status":403,"body":{"_tag":"ForbiddenError","message":"Permission read needs approval, and nobody is present to give it"}}
+{"name":"automation run code delivered","status":200,"body":{"texts":[]}}
+{"name":"automation delete","status":204,"body":null}
+{"name":"automation get after delete","status":404,"body":{"_tag":"AutomationNotFoundError","automationID":"created"}}
+{"name":"automation create missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}
+{"name":"automation list missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}

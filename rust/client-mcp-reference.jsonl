@@ -1,0 +1,6 @@
+{"name":"client token","status":200,"body":{"hasTicket":true}}
+{"name":"client attached","status":200,"body":[]}
+{"name":"client tool executed","status":200,"body":{"invoked":null,"status":null,"resultHasOpened":false}}
+{"name":"client wire","status":200,"body":{"methods":["initialize","notifications/initialized","tools/list"],"sessions":[]}}
+{"name":"client detached","status":200,"body":[]}
+{"name":"client ticket reuse refused","status":200,"body":{"opened":false}}

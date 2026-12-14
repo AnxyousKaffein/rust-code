@@ -1,0 +1,3 @@
+{"name":"write creates parents","status":200,"body":{"path":"$ROOT/nested/out.txt","readBack":"written bytes\n"}}
+{"name":"write absolute outside location","status":200,"body":{"path":"$ROOT/outside.txt"}}
+{"name":"write missing path","status":400,"body":{"_tag":"InvalidRequestError","message":"Missing key\n  at [\"path\"]","kind":"Query"}}

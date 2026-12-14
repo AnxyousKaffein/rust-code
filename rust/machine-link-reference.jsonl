@@ -1,0 +1,3 @@
+{"name":"machine link silent","status":200,"body":{"opened":true,"frames":0,"closeCode":null,"closeReason":"timeout"}}
+{"name":"machine link bogus first message","status":200,"body":{"opened":true,"frames":0,"closeCode":1008,"closeReason":""}}
+{"name":"machine link plain http","status":404,"body":{"bodyTextLen":0}}

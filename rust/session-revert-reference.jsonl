@@ -1,0 +1,7 @@
+{"name":"revert stage","status":200,"body":{"messageID":"msg_revert_first","filesCount":0}}
+{"name":"revert staged on session","status":200,"body":{"messageID":"msg_revert_first"}}
+{"name":"revert clear","status":204,"body":null}
+{"name":"revert cleared on session","status":200,"body":{"hasRevert":false}}
+{"name":"revert commit truncates","status":204,"body":{"remaining":0}}
+{"name":"revert stage missing message","status":404,"body":{"_tag":"MessageNotFoundError","sessionID":"ses_revert_fixture","messageID":"msg_missing_fixture","message":"Message not found: msg_missing_fixture"}}
+{"name":"revert missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}

@@ -1,0 +1,13 @@
+{"name":"default non-VCS location","status":200,"body":{"directory":"$ROOT","project":{"id":"$DIRECTORY_ID","directory":"$ROOT","canonical":"$ROOT"}}}
+{"name":"explicit non-VCS location","status":200,"body":{"directory":"$ROOT/plain directory","project":{"id":"$DIRECTORY_ID","directory":"$ROOT/plain directory","canonical":"$ROOT/plain directory"}}}
+{"name":"normalized non-VCS location","status":200,"body":{"directory":"$ROOT/plain directory","project":{"id":"$DIRECTORY_ID","directory":"$ROOT/plain directory","canonical":"$ROOT/plain directory"}}}
+{"name":"symlink to non-VCS location","status":200,"body":{"directory":"$ROOT/plain alias","project":{"id":"$DIRECTORY_ID","directory":"$ROOT/plain directory","canonical":"$ROOT/plain directory"}}}
+{"name":"empty Git repo","status":200,"body":{"directory":"$ROOT/empty repo","project":{"id":"$DIRECTORY_ID","directory":"$ROOT/empty repo","canonical":"$ROOT/empty repo"}}}
+{"name":"cached Git identity","status":200,"body":{"directory":"$ROOT/cached repo","project":{"id":"94f3597b16d29ad0870f74d40f4f74a5181282ea","directory":"$ROOT/cached repo","canonical":"$ROOT/cached repo"}}}
+{"name":"Git checkout","status":200,"body":{"directory":"$ROOT/main checkout","project":{"id":"ddcc4ee3b9fca0d9a44f677965e6b98a78426b7b","directory":"$ROOT/main checkout","canonical":"$ROOT/main checkout"}}}
+{"name":"Git checkout subdirectory","status":200,"body":{"directory":"$ROOT/main checkout/nested","project":{"id":"ddcc4ee3b9fca0d9a44f677965e6b98a78426b7b","directory":"$ROOT/main checkout","canonical":"$ROOT/main checkout"}}}
+{"name":"linked worktree","status":200,"body":{"directory":"$ROOT/linked checkout","project":{"id":"ddcc4ee3b9fca0d9a44f677965e6b98a78426b7b","directory":"$ROOT/linked checkout","canonical":"$ROOT/main checkout"}}}
+{"name":"linked worktree subdirectory","status":200,"body":{"directory":"$ROOT/linked checkout/nested","project":{"id":"ddcc4ee3b9fca0d9a44f677965e6b98a78426b7b","directory":"$ROOT/linked checkout","canonical":"$ROOT/main checkout"}}}
+{"name":"origin-derived Git identity","status":200,"body":{"directory":"$ROOT/remote repo","project":{"id":"7df7f7355d8bf663006b55e0718fa421aef88ce5","directory":"$ROOT/remote repo","canonical":"$ROOT/remote repo"}}}
+{"name":"missing location","status":404,"body":{"_tag":"LocationNotFoundError","location":{"directory":"$ROOT/missing"},"message":"Location not found: $ROOT/missing"}}
+{"name":"unauthorized","status":401,"challenge":"Basic realm=\"Secure Area\"","body":{"_tag":"UnauthorizedError","message":"Authentication required"}}

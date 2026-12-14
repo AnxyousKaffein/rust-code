@@ -1,0 +1,6 @@
+{"name":"fresh process","status":200,"body":{"data":{}}}
+{"name":"unauthorized","status":401,"challenge":"Basic realm=\"Secure Area\"","body":{"_tag":"UnauthorizedError","message":"Authentication required"}}
+{"name":"created but idle","status":200,"body":{"data":{}}}
+{"name":"model call in progress","status":200,"body":{"data":{"ses_active_fixture":{"type":"running"}}}}
+{"name":"completed","status":200,"body":{"data":{}}}
+{"name":"admitted without execution","status":200,"body":{"data":{}}}

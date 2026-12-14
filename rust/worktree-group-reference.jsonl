@@ -1,0 +1,5 @@
+{"name":"worktree create","status":200,"body":{"inParent":true,"hasTracked":true}}
+{"name":"worktree list after create","status":200,"body":{"entries":[{"strategy":"git","isCreated":true},{"strategy":null,"isCreated":false}]}}
+{"name":"worktree refresh","status":204,"body":null}
+{"name":"worktree remove","status":204,"body":{"gone":true}}
+{"name":"worktree list after remove","status":200,"body":{"count":1}}

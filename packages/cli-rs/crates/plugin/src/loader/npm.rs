@@ -567,6 +567,90 @@ fn generation(root: &Path) -> Option<PathBuf> {
     Some(root.join(newest.1))
 }
 
+/// Whether `spec` parses as a registry or Git package npm-package-arg accepts.
+pub fn parse_is_installable(spec: &str) -> bool {
+    parse(spec).is_some()
+}
+
+/// Whether `spec` is installed and its newest registry/Git revision differs from the
+/// installed one (`Npm.check`). An uninstalled or unclassifiable spec is not outdated.
+pub fn is_outdated(spec: &str, cache: &Path) -> bool {
+    remote_version(spec)
+        .is_some_and(|latest| installed_version(spec, cache).is_some_and(|installed| installed != latest))
+}
+
+/// Why `check` for `spec` fails, if it does (not installed, unfollowable, or the remote
+/// did not answer). `None` when installed and current or outdated.
+pub fn check_error(spec: &str, cache: &Path) -> Option<String> {
+    let target = parse(spec)?;
+    if !target_follows(&target, spec) {
+        return None;
+    }
+    if installed_version(spec, cache).is_none() {
+        return Some(format!("Package is not installed: {spec}"));
+    }
+    if remote_version(spec).is_none() {
+        return Some(format!("Package revision not found: {spec}"));
+    }
+    None
+}
+
+/// Whether the spec follows newer versions on its own (`mutable` in TS `Npm.parse`).
+fn target_follows(target: &Target, spec: &str) -> bool {
+    match target {
+        Target { kind: Kind::Registry(range), name: Some(name) } => {
+            let written = spec != name.as_str();
+            written && (range == "latest" || range.contains(['^', '~', '*', 'x', 'X', '<', '>', '|', '-']))
+                || range == "latest" && written
+        }
+        Target { kind: Kind::Registry(_), .. } => false,
+        Target { kind: Kind::Git, .. } => true,
+    }
+}
+
+/// The installed package's version in the newest generation of `spec`, if any.
+pub fn installed_version(spec: &str, cache: &Path) -> Option<String> {
+    let pkg = resolve(spec, cache)?;
+    let text = std::fs::read_to_string(pkg.directory.join("package.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value.get("version").and_then(|v| v.as_str()).map(ToString::to_string)
+}
+
+/// The newest version `spec` resolves to on the registry (or the Git HEAD), via `npm view`.
+fn remote_version(spec: &str) -> Option<String> {
+    let output = std::process::Command::new("npm")
+        .args(["view", spec, "version", "--json"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    match &value {
+        serde_json::Value::String(version) => Some(version.clone()),
+        serde_json::Value::Array(items) => items.last().and_then(|item| item.as_str()).map(ToString::to_string),
+        _ => None,
+    }
+}
+
+/// The package `spec` installed into `base` (a staging directory), by its declared name
+/// or its first dependency.
+pub fn resolve_in(base: &Path, spec: &str) -> Option<Package> {
+    let target = parse(spec);
+    let name = target
+        .as_ref()
+        .and_then(|t| t.name.clone())
+        .or_else(|| first_dependency(base))
+        .unwrap_or_else(|| spec.to_owned());
+    if !valid_name(&name) {
+        return None;
+    }
+    let directory = super::real(&base.join("node_modules").join(&name))?;
+    directory.is_dir().then_some(Package { directory, name })
+}
+
 /// The first dependency of `<base>/package.json`, as an install records the package it added.
 fn first_dependency(base: &Path) -> Option<String> {
     let text = std::fs::read_to_string(base.join("package.json")).ok()?;

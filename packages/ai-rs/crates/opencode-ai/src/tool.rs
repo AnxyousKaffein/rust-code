@@ -85,7 +85,7 @@ impl From<String> for ToolFailure {
 }
 
 /// Execution context passed to a tool's `execute` handler.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct ToolExecuteContext {
     /// Unique identifier.
     pub id: String,
@@ -93,7 +93,27 @@ pub struct ToolExecuteContext {
     pub name: String,
     /// Optional tool namespace prefix.
     pub namespace: Option<String>,
+    /// Optional live progress sink (model-visible replacement metadata).
+    pub progress: Option<std::sync::Arc<dyn Fn(serde_json::Value) + Send + Sync>>,
 }
+
+impl fmt::Debug for ToolExecuteContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ToolExecuteContext")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("namespace", &self.namespace)
+            .field("progress", &self.progress.is_some())
+            .finish()
+    }
+}
+
+impl PartialEq for ToolExecuteContext {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.name == other.name && self.namespace == other.namespace
+    }
+}
+impl Eq for ToolExecuteContext {}
 
 /// Input passed to a typed tool's `to_model_output` projection.
 #[derive(Debug, Clone)]
@@ -386,6 +406,22 @@ impl Tool {
     /// Return whether executable.
     pub fn is_executable(&self) -> bool {
         self.executor.is_some()
+    }
+
+    /// Execute this tool directly with a JSON input (host embedding entry point,
+    /// e.g. Code Mode automation hosts). `Err` carries the failure's message.
+    pub async fn execute_one(
+        &self,
+        input: Value,
+        ctx: ToolExecuteContext,
+    ) -> std::result::Result<ToolResultValue, ToolFailure> {
+        let Some(executor) = &self.executor else {
+            return Err(ToolFailure::new(format!("Tool has no execute handler: {}", self.name())));
+        };
+        match executor(input, ctx).await {
+            Ok(value) => Ok(value),
+            Err(error) => Err(ToolFailure::new(error.to_string())),
+        }
     }
 
     fn rebuild_raw_executor(&mut self) {
@@ -692,6 +728,14 @@ impl ToolRuntime {
     /// `ToolResultValue::Error` so the model can self-correct. Output validation errors fail with
     /// [`AiError`] instead.
     pub async fn dispatch(tools: &[Tool], call: &ToolCallPart) -> Result<DispatchResult> {
+        Self::dispatch_with_progress(tools, call, None).await
+    }
+
+    pub async fn dispatch_with_progress(
+        tools: &[Tool],
+        call: &ToolCallPart,
+        progress: Option<&crate::loop_runner::ToolProgressSink>,
+    ) -> Result<DispatchResult> {
         let qualified = match &call.namespace {
             Some(ns) => format!("{ns}.{}", call.name),
             None => call.name.clone(),
@@ -711,10 +755,17 @@ impl ToolRuntime {
             ));
         };
 
+        let progress_fn = progress.map(|sink| {
+            let sink = sink.clone();
+            let call_id = call.id.clone();
+            std::sync::Arc::new(move |value: serde_json::Value| sink(call_id.clone(), value))
+                as std::sync::Arc<dyn Fn(serde_json::Value) + Send + Sync>
+        });
         let ctx = ToolExecuteContext {
             id: call.id.clone(),
             name: call.name.clone(),
             namespace: call.namespace.clone(),
+            progress: progress_fn,
         };
         let value = executor(call.input.clone(), ctx).await?;
         Ok(make_dispatch_result(call, value))
@@ -722,6 +773,14 @@ impl ToolRuntime {
 
     /// Run a step's pending tool calls concurrently, returning results in call order.
     pub async fn run_tools(tools: &[Tool], calls: &[PendingCall]) -> Result<Vec<DispatchResult>> {
+        Self::run_tools_with_progress(tools, calls, None).await
+    }
+
+    pub async fn run_tools_with_progress(
+        tools: &[Tool],
+        calls: &[PendingCall],
+        progress: Option<&crate::loop_runner::ToolProgressSink>,
+    ) -> Result<Vec<DispatchResult>> {
         let futs = calls.iter().map(|item| async move {
             if let Some(err) = &item.error {
                 return Ok(make_dispatch_result(
@@ -732,7 +791,7 @@ impl ToolRuntime {
             if let Some(res) = &item.result {
                 return Ok(make_dispatch_result(&item.call, res.clone()));
             }
-            Self::dispatch(tools, &item.call).await
+            Self::dispatch_with_progress(tools, &item.call, progress).await
         });
         try_join_all(futs).await
     }

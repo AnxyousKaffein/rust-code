@@ -1,0 +1,10 @@
+{"name":"machine list","status":200,"body":{"count":0}}
+{"name":"machine remove","status":404,"body":{"_tag":"MachineNotFoundError","machine":"gpu","message":"No machine named \"gpu\"."}}
+{"name":"machine file ticket","status":404,"body":null}
+{"name":"machine file list","status":404,"body":{"_tag":"MachineNotFoundError","machine":"gpu","message":"No machine named \"gpu\"."}}
+{"name":"push get","status":200,"body":{"data":{"settings":{"paused":false},"devices":[],"sessions":{}}}}
+{"name":"push register","status":400,"body":{"_tag":"InvalidRequestError","message":"publicKey must be a base64 uncompressed P-256 public key"}}
+{"name":"push update","status":404,"body":{"_tag":"PushDeviceNotFoundError","deviceID":"123e4567-e89b-42d3-a456-426614174000","message":"No phone registered with ID 123e4567-e89b-42d3-a456-426614174000."}}
+{"name":"push settings","status":200,"body":{"paused":true}}
+{"name":"push remove device","status":204,"body":null}
+{"name":"push update missing","status":404,"body":{"_tag":"PushDeviceNotFoundError","deviceID":"123e4567-e89b-42d3-a456-426614174000","message":"No phone registered with ID 123e4567-e89b-42d3-a456-426614174000."}}

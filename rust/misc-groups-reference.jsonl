@@ -1,0 +1,10 @@
+{"name":"artifacts providers","status":200,"body":{"count":1}}
+{"name":"artifacts list","status":200,"body":{"count":0}}
+{"name":"artifacts get missing","status":404,"body":{"_tag":"ArtifactNotFoundError","artifactID":"art_missing","message":"Artifact not found: art_missing"}}
+{"name":"space sync empty","status":200,"body":{"pages":1,"type":"snapshot","entries":0,"revision":0}}
+{"name":"space write","status":200,"body":{"spaces":1,"space":"fixture","revision":1}}
+{"name":"space sync after write","status":200,"body":{"entries":[{"key":"greeting","value":"hello"}],"type":"snapshot"}}
+{"name":"space reset","status":204,"body":null}
+{"name":"space unsubscribe unknown stream","status":400,"body":{"_tag":"InvalidRequestError","message":"No open event stream has this ID","kind":"stream_not_found","field":"stream"}}
+{"name":"rpc call missing","status":400,"body":{"_tag":"RpcError","type":"rpc.unavailable","message":"RPC is unavailable: nope-rpc"}}
+{"name":"server pair","status":200,"body":{"hasCode":true,"tag":null}}

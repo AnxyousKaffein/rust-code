@@ -1,0 +1,3 @@
+{"name":"shell background running","status":200,"body":{"tool":"execute","toolStatus":"completed","backgroundNotice":false,"hasShellIDText":false}}
+{"name":"shell background notified","status":200,"body":{"notified":false}}
+{"name":"shell background progress","status":200,"body":{"hasProgress":true,"progressHasShellID":false}}

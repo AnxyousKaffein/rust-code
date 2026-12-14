@@ -37,9 +37,11 @@ pub struct Missing {
 }
 
 /// Discovers a ready, compatible service. `env_channel` is `OPENCODE_CHANNEL`. Among the scanned
-/// registrations it prefers the service of the TypeScript binary [`TsCommand::from_env`] resolves.
+/// registrations it prefers the service this binary itself runs (native-only; no
+/// `OPENCODE_TS_BIN` resolution on this path).
 pub async fn discover(transport: &dyn Transport, paths: &Paths, env_channel: Option<&str>) -> Result<Found, Missing> {
-    discover_with(transport, paths, env_channel, &Owner::new(TsCommand::from_env())).await
+    let own = std::env::current_exe().map_or_else(|_| TsCommand::new("opencode"), TsCommand::new);
+    discover_with(transport, paths, env_channel, &Owner::new(own)).await
 }
 
 /// [`discover`], preferring the service `owner` runs among the scanned registrations.

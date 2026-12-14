@@ -1,5 +1,21 @@
 //! Clips at a Unicode scalar boundary within a UTF-16 budget; the cut may fall inside a grapheme.
 
+/// The first `limit` UTF-16 code units of `text`, without a high surrogate whose pair the limit cut off.
+pub fn head(text: &str, limit: usize) -> &str {
+    if text.encode_utf16().count() <= limit {
+        return text;
+    }
+    let mut units = 0usize;
+    for (index, character) in text.char_indices() {
+        let next = units + character.len_utf16();
+        if next > limit {
+            return &text[..index];
+        }
+        units = next;
+    }
+    text
+}
+
 /// The last `limit` UTF-16 code units of `text`, without the low surrogate whose pair the limit cut off.
 pub fn tail(text: &str, limit: usize) -> &str {
     let mut units = 0;
@@ -15,6 +31,22 @@ pub fn tail(text: &str, limit: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_is_the_longest_prefix_within_the_utf16_budget() {
+        for a in ["", "x", "é", "€", "😀"] {
+            for b in ["", "ab", "\u{301}", "😀", "😀😀"] {
+                let text = format!("{a}{b}{a}");
+                for limit in 0..=text.encode_utf16().count() + 1 {
+                    let prefix = head(&text, limit);
+                    let units = prefix.encode_utf16().count();
+                    let rest = text.strip_prefix(prefix).unwrap();
+                    assert!(units <= limit);
+                    assert!(rest.chars().next().is_none_or(|c| units + c.len_utf16() > limit));
+                }
+            }
+        }
+    }
 
     #[test]
     fn tail_is_the_longest_suffix_within_the_utf16_budget() {

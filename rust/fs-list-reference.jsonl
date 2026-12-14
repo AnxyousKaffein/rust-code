@@ -1,0 +1,21 @@
+{"name":"client startup","status":200,"body":{"location":{"directory":"$ROOT/working directory"},"data":[{"path":"Z-folder/","type":"directory"},{"path":".hidden","type":"file"},{"path":"a+b.txt","type":"file"},{"path":"é.txt","type":"file"},{"path":"Z.txt","type":"file"}]}}
+{"name":"default directory","status":200,"body":{"location":{"directory":"$ROOT/working directory"},"data":[{"path":"Z-folder/","type":"directory"},{"path":".hidden","type":"file"},{"path":"a+b.txt","type":"file"},{"path":"é.txt","type":"file"},{"path":"Z.txt","type":"file"}]}}
+{"name":"normalized directory","status":200,"body":{"location":{"directory":"$ROOT/working directory"},"data":[{"path":"Z-folder/","type":"directory"},{"path":".hidden","type":"file"},{"path":"a+b.txt","type":"file"},{"path":"é.txt","type":"file"},{"path":"Z.txt","type":"file"}]}}
+{"name":"relative location","status":200,"body":{"location":{"directory":"Z-folder"},"data":[{"path":"nested.txt","type":"file"}]}}
+{"name":"empty path","status":200,"body":{"location":{"directory":"$ROOT/working directory"},"data":[{"path":"Z-folder/","type":"directory"},{"path":".hidden","type":"file"},{"path":"a+b.txt","type":"file"},{"path":"é.txt","type":"file"},{"path":"Z.txt","type":"file"}]}}
+{"name":"subdirectory","status":200,"body":{"location":{"directory":"$ROOT/working directory"},"data":[{"path":"Z-folder/nested.txt","type":"file"}]}}
+{"name":"absolute sibling","status":200,"body":{"location":{"directory":"$ROOT/working directory"},"data":[{"path":"../other/sibling.txt","type":"file"}]}}
+{"name":"relative sibling","status":200,"body":{"location":{"directory":"$ROOT/working directory"},"data":[{"path":"../other/sibling.txt","type":"file"}]}}
+{"name":"symlink target","status":200,"body":{"location":{"directory":"$ROOT/working directory"},"data":[{"path":"linked/nested.txt","type":"file"}]}}
+{"name":"symlink location","status":200,"body":{"location":{"directory":"$ROOT/working directory/linked"},"data":[{"path":"nested.txt","type":"file"}]}}
+{"name":"header location","status":200,"body":{"location":{"directory":"$ROOT/working directory/Z-folder"},"data":[{"path":"nested.txt","type":"file"}]}}
+{"name":"query beats header","status":200,"body":{"location":{"directory":"$ROOT/working directory"},"data":[{"path":"Z-folder/","type":"directory"},{"path":".hidden","type":"file"},{"path":"a+b.txt","type":"file"},{"path":"é.txt","type":"file"},{"path":"Z.txt","type":"file"}]}}
+{"name":"missing target","status":404,"body":{"_tag":"FileNotFoundError","path":"missing","message":"Directory not found: missing"}}
+{"name":"target is a file","status":404,"body":{"_tag":"FileNotFoundError","path":"a+b.txt","message":"Directory not found: a+b.txt"}}
+{"name":"missing location","status":404,"body":{"_tag":"LocationNotFoundError","location":{"directory":"$ROOT/missing"},"message":"Location not found: $ROOT/missing"}}
+{"name":"location is a file","status":404,"body":{"_tag":"FileNotFoundError","path":".","message":"Directory not found: ."}}
+{"name":"unauthorized","status":401,"challenge":"Basic realm=\"Secure Area\"","body":{"_tag":"UnauthorizedError","message":"Authentication required"}}
+{"name":"duplicate path","status":400,"body":{"_tag":"InvalidRequestError","message":"Expected string\n  at [\"path\"]","kind":"Query"}}
+{"name":"duplicate location","status":200,"body":{"location":{"directory":"$ROOT/working directory"},"data":[{"path":"Z-folder/","type":"directory"},{"path":".hidden","type":"file"},{"path":"a+b.txt","type":"file"},{"path":"é.txt","type":"file"},{"path":"Z.txt","type":"file"}]}}
+{"name":"trailing slash","status":200,"body":{"location":{"directory":"$ROOT/working directory"},"data":[{"path":"Z-folder/","type":"directory"},{"path":".hidden","type":"file"},{"path":"a+b.txt","type":"file"},{"path":"é.txt","type":"file"},{"path":"Z.txt","type":"file"}]}}
+{"name":"HEAD","status":200,"body":null}

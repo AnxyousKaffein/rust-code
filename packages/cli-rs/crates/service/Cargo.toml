@@ -17,9 +17,15 @@ futures-util.workspace = true
 log.workspace = true
 opencode-util.workspace = true
 rand.workspace = true
+ring.workspace = true
+rustls.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+reqwest.workspace = true
+serde.workspace = true
 tokio = { workspace = true, features = ["time", "process", "io-util", "rt", "sync"] }
+tokio-rustls = "0.26"
+tokio-tungstenite.workspace = true
 url.workspace = true
 
 [target.'cfg(unix)'.dependencies]

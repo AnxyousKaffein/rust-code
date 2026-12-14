@@ -1,0 +1,15 @@
+{"name":"artifacts providers","status":200,"body":{"location":{"directory":"$ROOT"},"data":[{"id":"local","name":"Local","capabilities":["static"],"audiences":["local"],"defaultAudience":"local","default":true}]}}
+{"name":"artifact create","status":200,"body":{"idShape":true,"provider":"local","title":"Fixture Page","entry":"index.html","urlForm":true,"urlHasId":true,"sessionID":null,"visibility":"local","timeKeys":["created","updated"]}}
+{"name":"artifact list","status":200,"body":{"data":[{"idShape":true,"provider":"local","title":"Fixture Page","entry":"index.html","urlForm":true,"urlHasId":true,"sessionID":null,"visibility":"local","timeKeys":["created","updated"]}]}}
+{"name":"artifact get","status":200,"body":{"info":{"idShape":true,"provider":"local","title":"Fixture Page","entry":"index.html","urlForm":true,"urlHasId":true,"sessionID":null,"visibility":"local","timeKeys":["created","updated"]},"files":{"index.html":"<h1>hello</h1>","app.js":"console.log(1)"},"omitted":{},"source":"snapshot"}}
+{"name":"artifact view root","status":308,"body":{"location":"/api/experimental/artifacts/<id>/view/","body":""}}
+{"name":"artifact view entry","status":200,"body":{"contentType":"text/html; charset=utf-8","body":"<h1>hello</h1>"}}
+{"name":"artifact view js","status":200,"body":{"contentType":"text/javascript; charset=utf-8","body":"console.log(1)"}}
+{"name":"artifact view missing file","status":404,"body":{"_tag":"FileNotFoundError","path":"nope.txt","message":"Artifact file not found: nope.txt"}}
+{"name":"artifact update","status":200,"body":{"idShape":true,"provider":"local","title":"Renamed","entry":"index.html","urlForm":true,"urlHasId":true,"sessionID":null,"visibility":"local","timeKeys":["created","updated"]}}
+{"name":"artifact get after update","status":200,"body":{"files":{"index.html":"<h1>changed</h1>"},"source":"snapshot"}}
+{"name":"artifact create bad provider","status":404,"body":{"_tag":"ProviderNotFoundError","providerID":"nope-provider","message":"Artifact provider not found: nope-provider"}}
+{"name":"artifact create bad path","status":400,"body":{"_tag":"InvalidRequestError","message":"Artifact file path must stay relative: \"../evil.txt\"","kind":"artifact_invalid","field":"files"}}
+{"name":"artifact create empty title","status":400,"body":{"_tag":"InvalidRequestError","message":"Artifact title must not be empty","kind":"artifact_invalid","field":"title"}}
+{"name":"artifact remove","status":204,"body":null}
+{"name":"artifact get after remove","status":404,"body":{"_tag":"ArtifactNotFoundError","idIsRemoved":true,"message":"Artifact not found: <id>"}}

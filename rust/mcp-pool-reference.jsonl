@@ -1,0 +1,5 @@
+{"name":"pool add a","status":204,"body":null}
+{"name":"pool add b","status":204,"body":null}
+{"name":"pool list","status":200,"body":[{"name":"pool-a","status":{"status":"connected"}},{"name":"pool-b","status":{"status":"connected"}}]}
+{"name":"pool physical connects","status":200,"body":{"connects":1}}
+{"name":"pool survivor","status":200,"body":[{"name":"pool-b","status":{"status":"connected"}}]}

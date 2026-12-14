@@ -1,0 +1,10 @@
+{"name":"space events before subscribe","status":200,"body":{"count":0}}
+{"name":"space subscribe","status":204,"body":null}
+{"name":"space events after subscribe","status":200,"body":{"events":[]}}
+{"name":"space events after live write","status":200,"body":{"got":true,"events":[{"type":"experimental.space.updated","key":"greeting","value":"hello again","revision":2}]}}
+{"name":"space events from other space","status":200,"body":{"before":1,"after":1}}
+{"name":"space resync event","status":200,"body":{"got":true,"events":["fixture"]}}
+{"name":"space subscribe unknown stream","status":400,"body":{"_tag":"InvalidRequestError","message":"No open event stream has this ID","kind":"stream_not_found","field":"stream"}}
+{"name":"space unsubscribe","status":204,"body":null}
+{"name":"space events after unsubscribe","status":200,"body":{"before":2,"after":2}}
+{"name":"space subscribe duplicate","status":400,"body":{"_tag":"InvalidRequestError","message":"Each space may appear only once","field":"spaces"}}

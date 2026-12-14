@@ -1,0 +1,4 @@
+{"name":"worker welcome","status":200,"body":{"welcome":"gpu"}}
+{"name":"machine update rpc ok","status":200,"body":{"data":{"machine":"gpu","version":"0.3.0","state":"draining","runningProcesses":2,"activeForwards":1}}}
+{"name":"machine update rpc refused","status":409,"body":{"_tag":"ConflictError","message":"gpu's worker did not update: worker is busy","resource":"gpu"}}
+{"name":"worker update count","status":200,"body":{"count":2}}

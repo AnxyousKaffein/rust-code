@@ -1,0 +1,7 @@
+{"name":"pty snapshot session","status":200,"body":{"idShape":true}}
+{"name":"pty snapshot create","status":200,"body":{"hasID":true,"size":{"cols":20,"rows":5}}}
+{"name":"pty snapshot screen","status":200,"body":{"text":"line-one\nline-two","cursor":{"x":0,"y":2},"checkpoint":"bGluZS1vbmUNCmxpbmUtdHdvG1swbRtbM2cbWzlHG0gbWzE3RxtIG1szOzFI","output":{"head":0,"tail":20}}}
+{"name":"pty read before update","status":200,"body":{"data":null}}
+{"name":"pty update size","status":200,"body":{"size":{"cols":24,"rows":6}}}
+{"name":"pty read after update","status":200,"body":{"sameID":true,"title":"Snapshot terminal","cwd":"/","foregroundProcess":"sleep","screen":{"text":"line-one\nline-two\n\n\n\n","cols":24,"rows":6,"cursor":{"x":0,"y":2}}}}
+{"name":"pty snapshot remove","status":204,"body":null}

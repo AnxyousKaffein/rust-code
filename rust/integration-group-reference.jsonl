@@ -1,0 +1,7 @@
+{"name":"integration list","status":200,"body":[]}
+{"name":"integration get missing","status":404,"body":{"_tag":"IntegrationNotFoundError","integrationID":"nope-integration","message":"Integration not found: nope-integration"}}
+{"name":"integration connect key missing","status":404,"body":{"_tag":"IntegrationNotFoundError","integrationID":"nope-integration","message":"Integration not found: nope-integration"}}
+{"name":"integration oauth connect missing","status":500,"body":{"_tag":"UnknownError","message":"Server failed to handle the request. Check server logs for details.","hasRef":true}}
+{"name":"integration command connect missing","status":404,"body":{"_tag":"IntegrationNotFoundError","integrationID":"nope-integration","message":"Integration not found: nope-integration"}}
+{"name":"integration oauth status missing","status":404,"body":{"_tag":"IntegrationNotFoundError","integrationID":"nope-integration","message":"Integration not found: nope-integration"}}
+{"name":"integration wellknown add invalid","status":400,"body":{"_tag":"InvalidRequestError","message":"Failed to load wellknown manifest from https://example.invalid/.well-known/opencode/.well-known/opencode","kind":"well_known_discovery"}}

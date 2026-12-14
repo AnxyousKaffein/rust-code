@@ -1,0 +1,5 @@
+{"name":"snapshot write on disk","status":200,"body":{"onDisk":true}}
+{"name":"session diff after write","status":200,"body":{"files":["written.txt"],"additions":1,"hasPatch":true}}
+{"name":"revert stage files","status":200,"body":{"files":["written.txt"]}}
+{"name":"revert stage restores","status":200,"body":{"removed":true}}
+{"name":"revert clear restores file","status":204,"body":{"restored":true}}

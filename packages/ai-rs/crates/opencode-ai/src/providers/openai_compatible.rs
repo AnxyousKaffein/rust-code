@@ -35,6 +35,7 @@ impl_provider_embedding!(OpenAiCompatible);
 impl_provider_decision!(OpenAiCompatible);
 impl_provider_speech!(OpenAiCompatible);
 impl_provider_transcription!(OpenAiCompatible);
+impl_provider_video!(OpenAiCompatible);
 
 impl OpenAiCompatible {
     /// Build a configurable OpenAI-compatible provider targeting `base_url`.
@@ -79,6 +80,10 @@ impl OpenAiCompatible {
         #[cfg(feature = "transcription")]
         {
             builder = builder.api(crate::protocols::openai_transcription::api());
+        }
+        #[cfg(feature = "video")]
+        {
+            builder = builder.api(crate::protocols::openrouter_video::api());
         }
         Self::from_provider(builder.build_builtin())
     }

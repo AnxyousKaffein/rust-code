@@ -1,0 +1,5 @@
+{"name":"compact admitted","status":200,"body":{"id":"msg_compact_fixed","type":"compaction","delivery":"steer","payload":{}}}
+{"name":"compact retry same id","status":200,"body":{"id":"msg_compact_fixed"}}
+{"name":"compact pending wins","status":200,"body":{"id":"msg_compact_fixed"}}
+{"name":"compact bad id prefix","status":400,"body":{"_tag":"InvalidRequestError","message":"Expected a string starting with \"msg_\"\n  at [\"id\"]","kind":"Payload"}}
+{"name":"compact missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}

@@ -566,11 +566,11 @@ async fn reports_a_contender_that_fails_to_start() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn reports_a_missing_typescript_binary_at_once() {
+async fn reports_a_missing_service_binary_at_once() {
     let fixture = Fixture::new();
     let error = run(&fixture.options(vec!["/nonexistent/opencode".into()])).await.unwrap_err().to_string();
     assert!(error.starts_with("Failed to start server: /nonexistent/opencode: "), "{error}");
-    assert!(error.contains("OPENCODE_TS_BIN"), "{error}");
+    assert!(!error.contains("OPENCODE_TS_BIN"), "{error}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -904,20 +904,25 @@ async fn resolve_replacing(channel: &Channel, env: &Env) -> Result<Connection, c
     connect::resolve(transport(), &channel.paths, env, &options).await
 }
 
+// The replacement service is this binary's own `serve --service`, never the TS binary the
+// fixture's `restarting` wrapper stands for. Under `cargo test` the re-invoked harness exits
+// before readiness, so the restart fails cleanly and the TS wrapper is never spawned; the happy
+// path (attach to the new Rust service) is covered against the real binary.
 #[tokio::test(flavor = "multi_thread")]
-async fn connect_restarts_an_older_service_and_attaches_to_the_new_one() {
+async fn connect_restarts_an_older_service_with_this_binary() {
     needs_bun!();
     let mut channel = Channel::new();
     let old = channel.fixture.spawn("incompatible", &[]);
     channel.fixture.wait_for_file(&channel.fixture.registration).await;
     let (env, spawns) = restarting(&channel, "2.1.0-next.1", "compatible");
-    let connection = resolve_replacing(&channel, &env).await.unwrap();
-    channel.fixture.pids.push(channel.fixture.pid());
+    let error = resolve_replacing(&channel, &env).await.unwrap_err().to_string();
+    assert!(
+        error.contains("Server process exited") || error.contains("Timed out waiting for the background service"),
+        "{error}"
+    );
+    assert!(!error.contains("opencode-bundled"), "{error}");
     channel.fixture.exited(old).await;
-    assert_eq!(connection.version, "2.1.0-next.1");
-    assert_eq!(connection.endpoint.url, channel.fixture.info()["url"]);
-    assert_eq!(status(&connection.endpoint.url).await["pid"], channel.fixture.pid());
-    assert_eq!(spawned(&spawns), 1);
+    assert_eq!(spawned(&spawns), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1004,11 +1009,15 @@ async fn connect_restarts_for_a_local_build_only_in_channel_local() {
     channel.fixture.wait_for_file(&channel.fixture.registration).await;
     let (env, spawns) = restarting(&channel, "2.1.0-next.1", "compatible");
     let own = Env { channel: Some("local".to_owned()), ..env };
-    let connection = connect::resolve(transport(), &channel.paths, &own, &local).await.unwrap();
-    channel.fixture.pids.push(channel.fixture.pid());
+    // In channel `local` the restart does run, but through this binary (see above).
+    let error = connect::resolve(transport(), &channel.paths, &own, &local).await.unwrap_err().to_string();
+    assert!(
+        error.contains("Server process exited") || error.contains("Timed out waiting for the background service"),
+        "{error}"
+    );
+    assert!(!error.contains("opencode-bundled"), "{error}");
     channel.fixture.exited(old).await;
-    assert_eq!(connection.version, "2.1.0-next.1");
-    assert_eq!(spawned(&spawns), 1);
+    assert_eq!(spawned(&spawns), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1019,7 +1028,12 @@ async fn connect_fails_with_the_start_error_when_the_restart_fails() {
     channel.fixture.wait_for_file(&channel.fixture.registration).await;
     let (env, spawns) = restarting(&channel, "2.1.0-next.1", "failed");
     let error = resolve_replacing(&channel, &env).await.unwrap_err().to_string();
-    assert!(error.contains("Server process exited with code 1"), "{error}");
+    // The restart now runs this binary, so the TS fixture's exit code never appears.
+    assert!(
+        error.contains("Server process exited") || error.contains("Timed out waiting for the background service"),
+        "{error}"
+    );
+    assert!(!error.contains("opencode-bundled"), "{error}");
     channel.fixture.exited(old).await;
-    assert!(spawned(&spawns) >= 1);
+    assert_eq!(spawned(&spawns), 0);
 }

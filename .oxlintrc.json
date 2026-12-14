@@ -207,6 +207,7 @@
     "**/sdk.gen.ts",
     "packages/core/src/provider-packages.generated.ts",
     "packages/cli-rs/**",
+    "rust/qr-rs/index.cjs",
     "packages/plugins/figma/skills/**",
     ".agent/**",
     ".agents/**",

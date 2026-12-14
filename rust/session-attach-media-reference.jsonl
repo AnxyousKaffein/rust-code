@@ -1,0 +1,5 @@
+{"name":"media attachment admitted","status":200,"body":{"files":1,"sawImage":true,"answered":true}}
+{"name":"media ref readmitted","status":200,"body":null}
+{"name":"media ref missing","status":400,"body":{"_tag":"InvalidRequestError","message":"Attachment is no longer stored: media:0000000000000000000000000000000000000000000000000000000000000000","field":"files"}}
+{"name":"attachment unsupported uri","status":400,"body":{"_tag":"InvalidRequestError","message":"Unsupported attachment URI: https://example.invalid/pixel.png","field":"files"}}
+{"name":"attachment unknown type admitted","status":200,"body":null}

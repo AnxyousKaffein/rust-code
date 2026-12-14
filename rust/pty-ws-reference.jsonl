@@ -1,0 +1,4 @@
+{"name":"pty ws connect","status":200,"body":{"sawHello":true,"hasMeta":false,"metaCursorPositive":false}}
+{"name":"pty ws ticket reuse refused","status":200,"body":{"opened":false}}
+{"name":"pty ws connect missing","status":404,"body":{"status":404}}
+{"name":"pty ws cleanup remove","status":204,"body":null}

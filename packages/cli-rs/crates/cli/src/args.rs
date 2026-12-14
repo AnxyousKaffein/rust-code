@@ -686,9 +686,11 @@ pub struct UpgradeArgs {
     pub check: bool,
 }
 
-// `uninstall`, `plugin`, and `serve` run the TypeScript CLI with the process arguments, which parses them again.
-#[derive(Debug)]
-pub struct UninstallArgs;
+#[derive(Debug, Default)]
+pub struct UninstallArgs {
+    pub dry_run: bool,
+    pub force: bool,
+}
 
 #[derive(Debug)]
 pub struct AcpArgs {
@@ -810,11 +812,11 @@ pub struct PluginArgs {
 
 #[derive(Debug)]
 pub enum PluginCommand {
-    List,
-    Add,
+    List { builtin: bool },
+    Add { package: String },
     Check { target: Option<String> },
-    Update,
-    Remove,
+    Update { target: Option<String> },
+    Remove { package: String },
     Types { dir: Option<String> },
 }
 
@@ -992,6 +994,17 @@ pub struct PairArgs {
     pub yes: bool,
 }
 
+#[cfg(all(unix, feature = "native-stdio-preview"))]
+#[derive(Debug)]
+pub struct ServeArgs {
+    pub stdio: bool,
+    pub service: bool,
+    pub hostname: Option<String>,
+    pub port: Option<i64>,
+    pub cors: Vec<String>,
+}
+
+#[cfg(not(all(unix, feature = "native-stdio-preview")))]
 #[derive(Debug)]
 pub struct ServeArgs;
 
@@ -1042,7 +1055,7 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
             method: v.string("method"),
             check: v.flag("check"),
         }),
-        ["uninstall"] => Command::Uninstall(UninstallArgs),
+        ["uninstall"] => Command::Uninstall(UninstallArgs { dry_run: v.flag("dry-run"), force: v.flag("force") }),
         ["acp"] => Command::Acp(AcpArgs { login: v.flag("login") }),
         ["api"] => Command::Api(ApiArgs {
             request: v.list("operation | method path"),
@@ -1094,12 +1107,12 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
         ["plugin", rest @ ..] => Command::Plugin(PluginArgs {
             command: match rest {
                 [] => None,
-                ["list"] => Some(PluginCommand::List),
-                ["add"] => Some(PluginCommand::Add),
+                ["list"] => Some(PluginCommand::List { builtin: v.flag("builtin") }),
+                ["add"] => Some(PluginCommand::Add { package: v.text("package") }),
                 ["check"] => Some(PluginCommand::Check { target: v.string("target") }),
-                ["update"] => Some(PluginCommand::Update),
+                ["update"] => Some(PluginCommand::Update { target: v.string("target") }),
                 ["types"] => Some(PluginCommand::Types { dir: v.string("dir") }),
-                _ => Some(PluginCommand::Remove),
+                _ => Some(PluginCommand::Remove { package: v.text("package") }),
             },
         }),
         ["models"] => Command::Models,
@@ -1199,6 +1212,15 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
             },
         }),
         ["pair"] => Command::Pair(PairArgs { url: v.string("url"), remote: v.flag("remote"), yes: v.flag("yes") }),
+        #[cfg(all(unix, feature = "native-stdio-preview"))]
+        _ => Command::Serve(ServeArgs {
+            stdio: v.flag("stdio"),
+            service: v.flag("service"),
+            hostname: v.string("hostname"),
+            port: v.int("port"),
+            cors: v.list("cors"),
+        }),
+        #[cfg(not(all(unix, feature = "native-stdio-preview")))]
         _ => Command::Serve(ServeArgs),
     })
 }

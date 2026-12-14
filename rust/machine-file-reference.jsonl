@@ -1,0 +1,9 @@
+{"name":"file welcome","status":200,"body":{"welcome":"filebox"}}
+{"name":"file settings first","status":200,"body":{"kind":1,"channelID":0}}
+{"name":"file ticket","status":200,"body":{"urlShape":true,"expiresIsNumber":true}}
+{"name":"file list","status":200,"body":{"data":[{"path":"filebox:/home/worker/a.txt","type":"file"},{"path":"filebox:/home/worker/big.bin","type":"file"}]}}
+{"name":"file read small","status":200,"body":{"text":"hello machine","etag":"W/\"d-18bcfe56800\"","disposition":"attachment; filename=\"a.txt\"; filename*=UTF-8''a.txt"}}
+{"name":"file read 304","status":304,"body":{"text":""}}
+{"name":"file read range","status":206,"body":{"len":10,"hash":"ee2d06f0c998c65c","contentRange":"bytes 10-19/204800"}}
+{"name":"file read missing","status":404,"body":{"_tag":"FileNotFoundError","path":"filebox:/home/worker/nope.txt","message":"File not found: filebox:/home/worker/nope.txt"}}
+{"name":"file list not machine path","status":400,"body":{"_tag":"InvalidRequestError","message":"Not a machine path: \"nope\". Write <machine>:/… or <machine>:~/…","field":"path"}}

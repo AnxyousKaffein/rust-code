@@ -1,0 +1,5 @@
+{"name":"artifact updated after stream open","status":200,"body":{"count":0}}
+{"name":"artifact updated after boot","status":200,"body":{"count":1}}
+{"name":"artifact updated after providers","status":200,"body":{"count":1}}
+{"name":"artifact updated after create","status":200,"body":{"count":1}}
+{"name":"artifact updated shape","status":200,"body":{"keys":["created","data","id","location","type"],"type":"artifact.updated","data":{},"idShape":true,"locationIsRoot":true}}

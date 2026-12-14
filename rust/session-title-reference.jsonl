@@ -1,0 +1,3 @@
+{"name":"title regen empty title on empty session","status":204,"body":{"before":"Empty title fixture","after":"Empty title fixture"}}
+{"name":"title regen from first message","status":204,"body":{"beforeIsFallbackOrNull":true,"after":"Fixture generated title","modelCallsAtLeast2":true}}
+{"name":"title regen again same answer","status":204,"body":{"after":"Fixture generated title"}}

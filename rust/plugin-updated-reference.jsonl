@@ -1,0 +1,4 @@
+{"name":"plugin updated after stream open","status":200,"body":{"count":0}}
+{"name":"plugin updated after boot","status":200,"body":{"count":1}}
+{"name":"plugin updated after list","status":200,"body":{"count":1}}
+{"name":"plugin updated shape","status":200,"body":{"keys":["created","data","id","location","type"],"type":"plugin.updated","data":{},"idShape":true,"locationIsRoot":true}}

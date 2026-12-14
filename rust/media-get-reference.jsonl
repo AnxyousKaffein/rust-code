@@ -1,0 +1,3 @@
+{"name":"media get referenced","status":200,"body":{"isPng":false,"contentType":"image/png","etag":"\"5f665b06e2a14e951401f70c735aa7891763ba408ecebe5da09b4af99a8d6c47\""}}
+{"name":"media get unreferenced","status":404,"body":{"_tag":"FileNotFoundError","path":"/api/experimental/media/c7d7d17a033bfe3fe68289f7766809f0830891c7423c17a928542ce8d9e3f1fe","message":"Media blob not found: c7d7d17a033bfe3fe68289f7766809f0830891c7423c17a928542ce8d9e3f1fe"}}
+{"name":"media get invalid hash","status":400,"body":{"_tag":"InvalidRequestError","message":"Expected a string matching the RegExp ^[0-9a-f]{64}$\n  at [\"hash\"]","kind":"Params"}}

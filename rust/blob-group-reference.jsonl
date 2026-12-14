@@ -1,0 +1,8 @@
+{"name":"blob create","status":200,"body":{"idShape":true,"type":"file","mime":"text/plain","bytes":17,"name":"hello.txt","sessionID":"ses_blob_fixture"}}
+{"name":"blob get","status":200,"body":{"idMatches":true,"mime":"text/plain"}}
+{"name":"blob content","status":200,"body":{"text":"hello blob world\n","etag":"\"<blob>\""}}
+{"name":"blob content range","status":206,"body":{"text":"hello","contentRange":"bytes 0-4/17"}}
+{"name":"blob update name","status":200,"body":{"name":"renamed.txt"}}
+{"name":"blob list by session","status":200,"body":{"count":1,"hasBlob":true}}
+{"name":"blob remove","status":204,"body":null}
+{"name":"blob get missing","status":404,"body":{"_tag":"BlobNotFoundError","blobID":"<blob>","message":"Blob not found: <blob>"}}

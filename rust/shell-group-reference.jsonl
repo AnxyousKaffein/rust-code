@@ -1,0 +1,7 @@
+{"name":"shell create","status":200,"body":{"idShape":true,"status":"running","command":"printf shell-group-ok","exit":null,"signal":null}}
+{"name":"shell get exited","status":200,"body":{"idShape":true,"status":"exited","command":"printf shell-group-ok","exit":0,"signal":null}}
+{"name":"shell output paging","status":200,"body":{"first":"shell-g","second":"roup-ok","size":14,"caughtUp":true}}
+{"name":"shell list excludes exited","status":200,"body":{"runningCount":0}}
+{"name":"shell remove","status":204,"body":null}
+{"name":"shell get missing","status":404,"body":{"_tag":"ShellNotFoundError","idMatches":true,"message":"Shell command not found: <id>"}}
+{"name":"shell remove missing noop","status":204,"body":null}

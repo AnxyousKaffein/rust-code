@@ -150,6 +150,7 @@ async fn dispatches_namespaced_calls_by_qualified_identity_and_passes_context() 
             id: "call_1".into(),
             name: "lookup".into(),
             namespace: Some("crm".into()),
+            progress: None,
         })
     );
     assert!(matches!(

@@ -1,0 +1,4 @@
+{"name":"mcp add local","status":204,"body":null}
+{"name":"mcp list after add","status":200,"body":[{"name":"fixture","status":{"status":"connected"},"title":null}]}
+{"name":"mcp remove local","status":204,"body":null}
+{"name":"mcp list after remove","status":200,"body":{"count":0}}

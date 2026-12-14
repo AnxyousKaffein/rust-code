@@ -46,69 +46,54 @@ impl Fake {
         child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
         (child.wait_with_output().unwrap(), pid)
     }
-
-    fn read(&self, name: &str) -> String {
-        std::fs::read_to_string(self.dir.path().join(name)).unwrap_or_default()
-    }
 }
 
 #[test]
-fn every_delegated_command_gets_the_arguments_as_typed() {
+fn service_set_remote_never_delegates_to_typescript() {
+    // Rust-only: `service set remote true` creates the tunnel natively and never
+    // starts the TS binary named by OPENCODE_TS_BIN (the fake records nothing).
     let fake = Fake::new();
-    let cases: &[&[&str]] = &[
-        &["uninstall", "--dry-run", "-f"],
-        &["serve", "--port", "4096", "--cors", "a", "--cors", "b", "--service"],
-        &["--log-level", "debug", "plugin", "list", "--builtin"],
-        &["plugin", "add", "@scope/pkg@1"],
-        &["plugin", "check", "pkg", "--server", "http://127.0.0.1:1"],
-        &["plugin", "update"],
-        &["plugin", "remove", "pkg"],
-    ];
-    for args in cases {
-        let (output, _) = fake.run(args, "", 0);
-        assert!(output.status.success(), "{args:?}: {output:?}");
-        let recorded = fake.read("args");
-        assert_eq!(recorded.lines().collect::<Vec<_>>(), *args);
-    }
+    let (output, _) = fake.run(&["service", "set", "remote", "true"], "", 0);
+    assert!(!Path::new(&fake.dir.path().join("args")).exists(), "the TS binary ran: {output:?}");
 }
 
 #[test]
-fn the_child_keeps_the_process_stdio_and_exit_code() {
+fn service_set_remote_keeps_the_process_exit_code() {
+    // Without an OpenTunnel API the native ensure fails with exit 1 and the fake
+    // is never started; no child stdio is involved any more.
     let fake = Fake::new();
-    let (output, pid) = fake.run(&["--print-logs", "plugin", "list"], "piped input\n", 7);
-    assert_eq!(output.status.code(), Some(7));
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "piped input\n");
-    // `--print-logs` prints this process's "cli starting" line before the TypeScript binary takes over.
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("message=\"cli starting\"") && stderr.ends_with("\nto stderr\n"), "{stderr}");
-    // On Unix the TypeScript binary replaces the process, so `serve --service` registers this pid.
-    assert_eq!(fake.read("pid").trim(), pid.to_string());
-    // The pane's OSC 7577 token never reaches a child.
-    assert_eq!(fake.read("env"), "print-logs=1 token=\n");
+    let (output, _) = fake.run(&["--print-logs", "service", "set", "remote", "true"], "", 7);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!Path::new(&fake.dir.path().join("args")).exists());
 }
 
 #[test]
 fn adding_a_tui_package_says_how_opencode_native_loads_it() {
+    // A TUI-only package pre-installed in the npm cache: `plugin add` records it in
+    // cli.json natively and reports whether this build loads it.
     let dir = opencode_util::temp::tempdir().unwrap();
+    let cache = dir.path().join("cache");
     let config = dir.path().join("config");
+    let pkg = cache.join("npm/opencode-pulse-ticker@0.2.1/100/node_modules/opencode-pulse-ticker");
+    std::fs::create_dir_all(&pkg).unwrap();
     std::fs::create_dir_all(&config).unwrap();
-    let bin = dir.path().join("opencode");
-    write_script(
-        &bin,
-        r#"#!/bin/sh
-[ "$3" = "fail" ] && exit 4
-[ "$3" = "same" ] && exit 0
-printf '{ "plugins": ["old-tui@1.0.0", "%s"] }\n' "$3" > "$OPENCODE_CONFIG_DIR/cli.json"
-echo "TUI plugin \"$3\" installed and added to $OPENCODE_CONFIG_DIR/cli.json"
-"#,
-    );
-    let run = |package: &str, js: Option<&str>| {
+    std::fs::write(
+        pkg.join("package.json"),
+        r#"{ "name": "opencode-pulse-ticker", "version": "0.2.1", "exports": { "./tui": "./tui.js" } }"#,
+    )
+    .unwrap();
+    std::fs::write(pkg.join("tui.js"), "export default {}\n").unwrap();
+    let root = cache.join("npm/opencode-pulse-ticker@0.2.1/100");
+    std::fs::write(root.join("package.json"), r#"{ "dependencies": { "opencode-pulse-ticker": "0.2.1" } }"#).unwrap();
+    std::fs::write(config.join("cli.json"), r#"{ "plugins": ["old-tui@1.0.0"] }"#).unwrap();
+
+    let run = |js: Option<&str>| {
         std::fs::write(config.join("cli.json"), r#"{ "plugins": ["old-tui@1.0.0"] }"#).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_opencode-native"));
         command
-            .args(["plugin", "add", package])
-            .env("OPENCODE_TS_BIN", &bin)
+            .args(["plugin", "add", "opencode-pulse-ticker@0.2.1"])
             .env("OPENCODE_CONFIG_DIR", &config)
+            .env("XDG_CACHE_HOME", &cache)
             .env("XDG_DATA_HOME", dir.path())
             .env_remove("OPENCODE_PLUGIN_JS");
         if let Some(js) = js {
@@ -120,7 +105,7 @@ echo "TUI plugin \"$3\" installed and added to $OPENCODE_CONFIG_DIR/cli.json"
     // A build without the `ts` feature never loads it, whatever the variable says (ts-feature).
     #[cfg(not(feature = "ts"))]
     for js in [None, Some("1"), Some("0")] {
-        let output = run("opencode-pulse-ticker@0.2.1", js);
+        let output = run(js);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let mut lines = stdout.lines();
         assert!(output.status.success() && lines.next().is_some_and(|line| line.starts_with(installed)), "{stdout}");
@@ -136,7 +121,7 @@ echo "TUI plugin \"$3\" installed and added to $OPENCODE_CONFIG_DIR/cli.json"
     }
     #[cfg(feature = "ts")]
     for off in ["0", "false", "off"] {
-        let output = run("opencode-pulse-ticker@0.2.1", Some(off));
+        let output = run(Some(off));
         assert!(output.status.success(), "{output:?}");
         let stdout = String::from_utf8_lossy(&output.stdout);
         let mut lines = stdout.lines();
@@ -153,15 +138,10 @@ echo "TUI plugin \"$3\" installed and added to $OPENCODE_CONFIG_DIR/cli.json"
     }
     #[cfg(feature = "ts")]
     for on in [None, Some("1")] {
-        let output = run("opencode-pulse-ticker@0.2.1", on);
+        let output = run(on);
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success() && stdout.lines().count() == 1 && stdout.starts_with(installed), "{stdout}");
     }
-    let output = run("same", Some("0"));
-    assert!(output.status.success() && output.stdout.is_empty(), "{output:?}");
-    let output = run("fail", Some("0"));
-    assert_eq!(output.status.code(), Some(4));
-    assert!(output.stdout.is_empty(), "{output:?}");
 }
 
 #[test]
@@ -255,7 +235,7 @@ impl Drop for Install {
 }
 
 #[test]
-fn a_missing_binary_says_how_to_fix_it() {
+fn uninstall_runs_natively_without_a_typescript_binary() {
     let data = opencode_util::temp::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_opencode-native"))
         .args(["uninstall", "--dry-run"])
@@ -263,46 +243,33 @@ fn a_missing_binary_says_how_to_fix_it() {
         .env("XDG_DATA_HOME", data.path())
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("Failed to start /nonexistent/opencode: No such file or directory")
-            && stderr.contains("set OPENCODE_TS_BIN"),
-        "{stderr}"
-    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Uninstall OpenCode") && stdout.contains("Dry run"), "{stdout}");
 }
 
-// Ctrl+C reaches the whole foreground group. The CLI waits for the TS command to finish its own teardown
-// before it exits 130, so nothing it prints lands after the shell's prompt.
+// Ctrl+C reaches the whole foreground group and the CLI exits 130 after its
+// teardown; the remote-access setup runs in this process now (no TS child to
+// wait for), so an interrupt during `service set remote true` exits 130 too.
 #[test]
-fn an_interrupt_waits_for_the_remote_access_command() {
+fn an_interrupt_during_remote_setup_exits_130() {
     use std::os::unix::process::CommandExt;
     let dir = opencode_util::temp::tempdir().unwrap();
-    let bin = dir.path().join("opencode");
-    write_script(
-        &bin,
-        "#!/bin/sh\ntrap 'sleep 0.5; echo done > \"$DELEGATE_DIR/teardown\"; exit 130' INT\necho > \"$DELEGATE_DIR/started\"\nwhile :; do sleep 0.05; done\n",
-    );
     let mut child = Command::new(env!("CARGO_BIN_EXE_opencode-native"))
         .args(["service", "set", "remote", "true"])
-        .env("OPENCODE_TS_BIN", &bin)
+        .env("OPENCODE_TS_BIN", "/nonexistent/opencode")
+        .env("OPENTUNNEL_API", "http://127.0.0.1:1")
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", dir.path().join("config"))
         .env("XDG_DATA_HOME", dir.path().join("data"))
         .env("XDG_STATE_HOME", dir.path().join("state"))
-        .env("DELEGATE_DIR", dir.path())
         .stdin(Stdio::null())
         .process_group(0)
         .spawn()
         .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !dir.path().join("started").exists() {
-        assert!(std::time::Instant::now() < deadline, "the fake never started");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
     let group = rustix::process::Pid::from_raw(child.id() as i32).unwrap();
     rustix::process::kill_process_group(group, rustix::process::Signal::INT).unwrap();
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(130));
-    assert_eq!(std::fs::read_to_string(dir.path().join("teardown")).unwrap_or_default(), "done\n");
 }

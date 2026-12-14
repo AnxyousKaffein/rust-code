@@ -882,6 +882,12 @@ impl<'a> LoopCall<'a> {
         self
     }
 
+    /// Attach a live tool-progress sink receiving `(call id, metadata)` updates.
+    pub fn progress(mut self, sink: crate::loop_runner::ToolProgressSink) -> Self {
+        self.options = self.options.progress(sink);
+        self
+    }
+
     /// Route each step of the loop over a WebSocket session.
     pub fn websocket(mut self, options: WebSocketOptions) -> Self {
         self.options.run_options = self.options.run_options.websocket(options);
@@ -898,6 +904,9 @@ impl<'a> LoopCall<'a> {
     pub fn options(mut self, options: LoopOptions) -> Self {
         if options.until.is_some() {
             self.options.until = options.until;
+        }
+        if options.progress.is_some() {
+            self.options.progress = options.progress;
         }
         self.options.extra_tools.extend(options.extra_tools);
         self.options.run_options = self.options.run_options.merge(options.run_options);

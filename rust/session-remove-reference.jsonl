@@ -1,0 +1,4 @@
+{"name":"session remove","status":204,"body":null}
+{"name":"session gone","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_remove_fixture","message":"Session not found: ses_remove_fixture"}}
+{"name":"child gone","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_remove_child","message":"Session not found: ses_remove_child"}}
+{"name":"remove missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}

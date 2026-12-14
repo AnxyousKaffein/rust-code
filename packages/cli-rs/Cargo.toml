@@ -41,6 +41,11 @@ opencode-store = { path = "crates/store" }
 opencode-tui = { path = "crates/tui", default-features = false }
 opencode-ui = { path = "crates/ui" }
 opencode-util = { path = "crates/util" }
+# The Rust AI SDK (`packages/ai-rs`), used only by the native server preview's model step: it
+# ships its own lockfile and workspace, so the path points at its crate directly. Default
+# features stay off: the preview needs only the OpenAI-compatible chat provider and the reqwest
+# transport, which its `native-stdio-preview` feature opts into.
+opencode-ai = { path = "../ai-rs/crates/opencode-ai", default-features = false, features = ["openai-compatible", "reqwest-transport", "rustls-ring", "image", "transcription", "decision", "video"] }
 
 # OpenTUI's Rust crates (`packages/rust` of anomalyco/opentui), pinned exactly to a release on crates.io. The crate
 # has no native library: script/opentui-native.ts installs the release's, checked against its table; see README.md.
@@ -53,6 +58,10 @@ bytes = "1"
 # `opencode-native upgrade` unpacks the release's .tar.gz in Rust: no C, and no `tar` program.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+http-body-util = "0.1"
+hyper = "1"
+hyper-util = "0.1"
+icu_collator = { version = "2.4", default-features = false, features = ["compiled_data"] }
 # The IDNA stub: `url` rejects non-ASCII hosts instead of pulling ICU4X (deviation A10-ascii-hosts). Pinned so a
 # `cargo update` cannot bring 1.2 back.
 idna_adapter = "=1.0.0"
@@ -76,6 +85,7 @@ percent-encoding = "2"
 rand = "0.10"
 regex = "1"
 ring = "0.17"
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 # TLS is rustls on ring with the platform's roots, configured once in `opencode_api::transport`, for HTTP/1.1 only, as
 # Bun's fetch speaks.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "stream"] }
@@ -85,6 +95,7 @@ rustls-platform-verifier = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 sha1 = "0.11"
+subtle = "2"
 tar = { version = "0.4", default-features = false }
 thiserror = "2"
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "process", "fs", "net", "signal"] }

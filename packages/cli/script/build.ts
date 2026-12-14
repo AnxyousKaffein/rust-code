@@ -60,6 +60,8 @@ const allTargets: {
   { os: "win32", arch: "x64", avx2: false },
 ]
 
+const isRustQrTarget = (item: (typeof allTargets)[number]) => item.os === "linux" && item.arch === "x64" && !item.abi
+
 const targets =
   requestedTarget !== undefined
     ? allTargets.filter((item) => targetName(item) === `${binary}-${requestedTarget}`)
@@ -71,6 +73,8 @@ const targets =
         })
       : allTargets
 if (!targets.length) throw new Error(`Unknown build target: ${requestedTarget}`)
+const rustQrAdapter =
+  process.argv.includes("--experimental-rust-qr") && targets.some(isRustQrTarget) ? await buildRustQr() : undefined
 
 // Bun 1.4.4 skips native packages for the other libc by default, but the musl targets need them.
 if (!skipInstall)
@@ -196,6 +200,19 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
       }))
     },
   }
+  const rustQrBindingPlugin: BunPlugin = {
+    name: "rust-pair-qr-binding",
+    setup(build) {
+      if (!rustQrAdapter || !isRustQrTarget(item)) return
+      build.onLoad({ filter: /component[/\\]pair-qr-binding\.ts$/ }, () => ({
+        contents: `export default async () => {
+          const { renderUnicodeCompact } = await import(${JSON.stringify(rustQrAdapter)})
+          return renderUnicodeCompact
+        }`,
+        loader: "js",
+      }))
+    },
+  }
   const target = targetName(item)
   const name = target.replace(binary, "cli")
   const executablePath = await compileExecutable(item)
@@ -205,6 +222,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
     tsconfig: "./tsconfig.json",
     plugins: [
       appAssetsPlugin,
+      rustQrBindingPlugin,
       solidPlugin,
       parcelWatcherPlugin,
       irohBindingPlugin,
@@ -274,6 +292,19 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
     ),
   )
   await verifyArtifact(path.join(outdir, name))
+}
+
+async function buildRustQr() {
+  const source = path.resolve(dir, "../../rust/qr-rs")
+  const stage = path.join(dir, ".cache", "experimental-rust-qr")
+  const target = "x86_64-unknown-linux-gnu"
+  await $`cargo build --locked --release --manifest-path ${path.join(source, "Cargo.toml")} --target ${target} --target-dir ${path.join(stage, "target")}`
+  await Promise.all([
+    Bun.write(path.join(stage, "qr_rs.node"), Bun.file(path.join(stage, "target", target, "release", "libqr_rs.so"))),
+    Bun.write(path.join(stage, "index.cjs"), Bun.file(path.join(source, "index.cjs"))),
+    Bun.write(path.join(stage, "adapter.ts"), Bun.file(path.join(source, "adapter.ts"))),
+  ])
+  return path.join(stage, "adapter.ts")
 }
 
 async function compileExecutable(item: (typeof allTargets)[number]) {

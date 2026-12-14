@@ -1,0 +1,4 @@
+{"name":"context usage empty session","status":200,"body":{"throughSeq":0,"compacted":false,"limit":0,"buckets":1,"steps":0,"source":"estimated"}}
+{"name":"context usage after turn","status":200,"body":{"throughSeqPositive":true,"limit":32000,"measured":10,"source":"live"}}
+{"name":"context raw after turn","status":200,"body":{"throughSeqPositive":true,"measuredPrompt":10,"parts":11,"source":"live"}}
+{"name":"context usage missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}

@@ -1,0 +1,14 @@
+{"name":"machine add invalid name","status":400,"body":{"_tag":"InvalidRequestError","message":"\"GPU\" is not a machine name. Use lowercase letters, digits and hyphens, starting with a letter, 2 to 63 characters, and not \"local\".","kind":"invalid_name","field":"name"}}
+{"name":"machine add","status":200,"body":{"name":"gpu","hasJoin":true,"expiresIsNumber":true,"reachHasUrl":true}}
+{"name":"machine link valid join","status":200,"body":{"outcome":"welcomed","welcome":"gpu"}}
+{"name":"machine list online","status":200,"body":[{"id":"gpu","type":"online"}]}
+{"name":"machine link reconnect","status":200,"body":{"outcome":"welcomed","welcome":"gpu"}}
+{"name":"machine link wrong secret","status":200,"body":{"outcome":"closed","welcome":null}}
+{"name":"machine link bad worker signature","status":200,"body":{"outcome":"closed","welcome":null}}
+{"name":"machine link hello protocol 2","status":200,"body":{"outcome":"hello-refused-frame","welcome":null,"refused":{"type":"hello-refused","reason":"protocol-mismatch","minProtocol":3,"maxProtocol":4,"recommendedVersion":"0.2.0"}}}
+{"name":"machine list after mismatch","status":200,"body":[{"id":"cpu","type":"unpaired"},{"id":"gpu","type":"online"}]}
+{"name":"machine update unknown","status":404,"body":{"_tag":"MachineNotFoundError","machine":"nope","message":"No machine named \"nope\"."}}
+{"name":"machine update bad version","status":400,"body":{"_tag":"InvalidRequestError","message":"\"latest\" is not a worker version. Use major.minor.patch, such as 0.2.0.","kind":"invalid_version","field":"version"}}
+{"name":"machine update offline","status":200,"body":{"data":{"machine":"gpu","version":"0.2.0","state":"up-to-date"}}}
+{"name":"machine remove known","status":204,"body":null}
+{"name":"machine remove unknown","status":404,"body":{"_tag":"MachineNotFoundError","machine":"gpu","message":"No machine named \"gpu\"."}}

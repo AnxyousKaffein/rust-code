@@ -1,0 +1,3 @@
+{"name":"plugin package list","status":200,"body":{"total":112,"packages":0,"failed":[{"id":null,"source":{"type":"local","pathIsMissing":true},"state":{"status":"failed","error":"Plugin failed to load","refIsErr":true}}]}}
+{"name":"plugin package check declared","status":400,"body":{"_tag":"InvalidRequestError","message":"Plugin package is not in the current server inventory: fixture-pkg@1.0.0","field":"target"}}
+{"name":"plugin package update declared","status":400,"body":{"_tag":"InvalidRequestError","message":"Plugin packages are not in the current server inventory: fixture-pkg@1.0.0","field":"targets"}}

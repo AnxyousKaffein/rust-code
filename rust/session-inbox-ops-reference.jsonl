@@ -1,0 +1,8 @@
+{"name":"inbox admit parked","status":200,"body":{"count":1}}
+{"name":"inbox cancel","status":204,"body":null}
+{"name":"inbox cancel missing is noop","status":204,"body":null}
+{"name":"inbox cancel missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}
+{"name":"inbox list ignores query","status":200,"body":{"count":1,"hasThird":true}}
+{"name":"inbox list media refs capability","status":200,"body":{"count":1,"hasThird":true}}
+{"name":"inbox update to steer","status":204,"body":null}
+{"name":"inbox update delivered conflicts","status":409,"body":{"_tag":"ConflictError","messagePrefix":"Pending input cannot change to queue:","resourceIsInbox":true}}

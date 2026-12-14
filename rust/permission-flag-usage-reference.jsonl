@@ -1,0 +1,18 @@
+{"name":"flag get","status":200,"body":{"full_codemode":true,"mcp_apps":true,"env_secrets":false,"sidebar_multi_select":true}}
+{"name":"usage limits","status":200,"body":null}
+{"name":"permission create allowed","status":200,"body":{"data":{"id":"per_allow_fixed","effect":"allow"}}}
+{"name":"permission create ask","status":200,"body":{"data":{"id":"per_deny_fixed","effect":"ask"}}}
+{"name":"permission saved list empty","status":200,"body":{"count":0}}
+{"name":"permission session list","status":200,"body":[{"id":"per_deny_fixed","action":"dangerous_action"}]}
+{"name":"permission request list","status":200,"body":{"count":1}}
+{"name":"permission get","status":200,"body":{"id":"per_deny_fixed","action":"dangerous_action"}}
+{"name":"permission create conflict","status":409,"body":{"_tag":"ConflictError","message":"Permission request already pending: per_deny_fixed","resource":"per_deny_fixed"}}
+{"name":"permission reply always","status":204,"body":null}
+{"name":"permission session list after reply","status":200,"body":{"count":0}}
+{"name":"permission saved list after always","status":200,"body":[{"action":"dangerous_action","resource":"target"}]}
+{"name":"permission saved update","status":200,"body":{"resource":"other-target"}}
+{"name":"permission saved remove","status":204,"body":null}
+{"name":"permission saved list after remove","status":200,"body":{"count":0}}
+{"name":"permission saved update missing","status":404,"body":{"_tag":"PermissionSavedNotFoundError","id":"psv_missing","message":"Saved permission not found: psv_missing"}}
+{"name":"permission get missing","status":404,"body":{"_tag":"PermissionNotFoundError","requestID":"per_missing","message":"Permission request not found: per_missing"}}
+{"name":"permission missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}

@@ -1,4 +1,5 @@
-use opencode_service::ts_command::TsCommand;
+use std::ffi::OsString;
+
 use opencode_util::error;
 
 use super::Context;
@@ -24,7 +25,12 @@ pub fn run(context: &Context, args: &AcpArgs) -> error::Result<()> {
         return super::auth::run(context, &AuthArgs { command: Some(AuthCommand::Login(login)) });
     }
     let print_logs = std::env::var("OPENCODE_PRINT_LOGS").as_deref() == Ok("1");
-    let failure = opencode_acp::run(&TsCommand::from_env().standalone(), print_logs, crate::help::VERSION)?;
+    // The private server is this binary's own native preview (`serve --stdio --port 0`):
+    // no TypeScript binary is started, whatever OPENCODE_TS_BIN names.
+    let exe = std::env::current_exe()?;
+    let server_command = [exe.into_os_string(), "serve".into(), "--stdio".into(), "--port".into(), "0".into()];
+    let server_command: Vec<OsString> = server_command.into_iter().collect();
+    let failure = opencode_acp::run(&server_command, print_logs, crate::help::VERSION)?;
     let Some(failure) = failure else { return Ok(()) };
     eprintln!("opencode acp: {failure}");
     Err(Exit(1).into())

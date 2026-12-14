@@ -1,0 +1,4 @@
+{"name":"generate text explicit model","status":404,"body":{"tag":"ModelNotFoundError","text":null}}
+{"name":"generate text default model","status":503,"body":{"tag":"ServiceUnavailableError","text":null}}
+{"name":"generate text legacy alias","status":404,"body":{"tag":"ModelNotFoundError","text":null}}
+{"name":"generate text missing model","status":404,"body":{"_tag":"ModelNotFoundError","providerID":"nope-provider","modelID":"nope-model","message":"Model not found: nope-provider/nope-model"}}

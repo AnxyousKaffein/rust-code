@@ -1,0 +1,4 @@
+{"name":"skill activate","status":204,"body":null}
+{"name":"skill persisted and woke","status":200,"body":{"skill":"opencode","name":"OpenCode","answered":true}}
+{"name":"skill activate missing skill","status":404,"body":{"_tag":"SkillNotFoundError","skill":"nope-missing","message":"Skill not found: nope-missing"}}
+{"name":"skill activate missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}

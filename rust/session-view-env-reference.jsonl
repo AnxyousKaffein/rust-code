@@ -1,0 +1,5 @@
+{"name":"view marks idle","status":204,"body":{"viewedMatches":true}}
+{"name":"view future noop","status":204,"body":{"stillMatches":true}}
+{"name":"environment set","status":204,"body":null}
+{"name":"view missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}
+{"name":"environment missing session","status":404,"body":{"_tag":"SessionNotFoundError","sessionID":"ses_missing_fixture","message":"Session not found: ses_missing_fixture"}}

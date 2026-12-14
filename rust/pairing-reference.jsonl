@@ -1,0 +1,8 @@
+{"name":"pair create","status":200,"body":{"location":null,"setCookie":null,"contentType":"application/json","codeLen":22,"expiresIn":300}}
+{"name":"pair connect api","status":200,"body":{"location":null,"setCookie":null,"contentType":"application/json","tokenHasDot":true,"tokenStampDigits":true}}
+{"name":"pair connect reuse api","status":401,"body":{"location":null,"setCookie":null,"contentType":"application/json","error":{"_tag":"UnauthorizedError","message":"Pairing link expired or already used"}}}
+{"name":"info with pairing token","status":200,"body":{"versionIsString":true}}
+{"name":"pair connect browser","status":302,"body":{"location":"/","setCookie":"opencode_session_<port>=<value>; Max-Age=34560000; Path=/; HttpOnly; SameSite=Lax","contentType":null,"bodyText":""}}
+{"name":"pair connect browser bad code","status":401,"body":{"location":null,"setCookie":null,"contentType":"text/plain","bodyText":"This pairing link expired or was already used. Run `opencode pair` to get a new one."}}
+{"name":"pair connect api bad code","status":401,"body":{"location":null,"setCookie":null,"contentType":"application/json","error":{"_tag":"UnauthorizedError","message":"Pairing link expired or already used"}}}
+{"name":"pair create unauthorized","status":401,"body":{"_tag":"UnauthorizedError","message":"Authentication required"}}

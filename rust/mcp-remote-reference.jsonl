@@ -1,0 +1,6 @@
+{"name":"mcp add remote","status":204,"body":null}
+{"name":"mcp list after remote add","status":200,"body":[{"name":"remote-fixture","status":{"status":"connected"},"title":"Fixture Remote"}]}
+{"name":"mcp resource catalog","status":200,"body":{"resources":[{"server":"remote-fixture","name":"hello","uri":"fixture://hello","description":"Hello resource","mimeType":"text/plain"}],"templates":[{"server":"remote-fixture","name":"by-id","uriTemplate":"fixture://{id}","description":"By id","mimeType":"text/plain"}]}}
+{"name":"mcp app resource","status":200,"body":{"server":"remote-fixture","uri":"fixture://hello","contents":[{"type":"text","uri":"fixture://hello","text":"hello-resource","mimeType":"text/plain"}]}}
+{"name":"mcp remove remote","status":204,"body":null}
+{"name":"mcp wire seen","status":200,"body":{"methods":["initialize","notifications/initialized","prompts/list","resources/list","resources/read","resources/templates/list","tools/list"]}}

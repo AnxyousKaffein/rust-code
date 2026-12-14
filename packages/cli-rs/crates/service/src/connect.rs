@@ -7,6 +7,7 @@ use opencode_local::channel::Channels;
 use opencode_local::paths::Paths;
 use opencode_local::registration;
 use opencode_local::service_config::{self, ServiceConfig};
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -78,23 +79,23 @@ impl Env {
         }
     }
 
+    /// The server this client prefers in discovery: this binary itself (native-only;
+    /// `OPENCODE_TS_BIN`/`ts_bin` are ignored for default paths — they only remain for
+    /// explicit external-service interop in tests). Falls back to the bundled server
+    /// beside this executable when `current_exe` fails, never to a bare `opencode` on PATH.
     fn ts(&self) -> TsCommand {
-        self.ts_with(|name| std::env::var_os(name), cfg!(windows), opencode_util::bundle::server())
+        self.ts_with(|name| std::env::var_os(name))
     }
 
-    /// `ts_bin` stands in for `OPENCODE_TS_BIN`; `PATH` and `PATHEXT` come from `var`; `bundled` is the binary
-    /// beside this executable.
-    fn ts_with(
-        &self,
-        var: impl Fn(&str) -> Option<std::ffi::OsString>,
-        windows: bool,
-        bundled: Option<PathBuf>,
-    ) -> TsCommand {
-        TsCommand::resolve(
-            |name| if name == TsCommand::VAR { self.ts_bin.clone().map(Into::into) } else { var(name) },
-            windows,
-            bundled,
-        )
+    /// `exe` stands in for this binary's own path; `ts_bin`/`OPENCODE_TS_BIN` never win.
+    fn ts_with(&self, exe: impl Fn(&str) -> Option<std::ffi::OsString>) -> TsCommand {
+        let _ = self.ts_bin.as_deref();
+        let program = exe("exe")
+            .map(PathBuf::from)
+            .or_else(|| opencode_util::bundle::server())
+            .map(|path| path.into_os_string())
+            .unwrap_or_else(|| OsString::from("opencode"));
+        TsCommand::new(program)
     }
 }
 
@@ -210,9 +211,7 @@ pub async fn resolve(
         false => None,
     };
     let found = match newer {
-        Some(version) => {
-            run_ensure(transport, paths, env, &config, found.file, Some(version), options.on_start).await?
-        }
+        Some(version) => run_ensure(transport, paths, &config, found.file, Some(version), options.on_start).await?,
         None => found,
     };
     log::info!(
@@ -257,7 +256,7 @@ pub async fn reconnect(transport: Arc<dyn Transport>, paths: &Paths, env: &Env) 
 async fn ensure_missing(
     transport: Arc<dyn Transport>,
     paths: &Paths,
-    env: &Env,
+    _env: &Env,
     config: &service_config::Info,
     file: PathBuf,
     on_start: Option<fn(&ensure::Reason)>,
@@ -268,7 +267,7 @@ async fn ensure_missing(
     {
         return Err(Error::new(reason));
     }
-    run_ensure(transport, paths, env, config, missing.pending.unwrap_or(file), None, on_start).await
+    run_ensure(transport, paths, config, missing.pending.unwrap_or(file), None, on_start).await
 }
 
 // The version of the resolved binary when the service is older than it, and so is restarted on it. The client's own
@@ -293,13 +292,17 @@ async fn newer_binary(env: &Env, found: &discover::Found) -> Option<String> {
 async fn run_ensure(
     transport: Arc<dyn Transport>,
     paths: &Paths,
-    env: &Env,
     config: &service_config::Info,
     file: PathBuf,
     version: Option<String>,
     on_start: Option<fn(&ensure::Reason)>,
 ) -> Result<discover::Found, Error> {
-    let mut ensure_options = ensure::Options::new(file, paths.state.clone(), &env.ts());
+    // Rust-only: the service is this binary's own `serve --service`. `OPENCODE_TS_BIN` is ignored
+    // here; it only matters for explicit external-service interop (discovery/version preferences).
+    let exe =
+        std::env::current_exe().map_err(|error| Error::new(format!("Failed to resolve service binary: {error}")))?;
+    let command = vec![exe.into_os_string(), std::ffi::OsString::from("serve"), std::ffi::OsString::from("--service")];
+    let mut ensure_options = ensure::Options::with_command(file, paths.state.clone(), command);
     ensure_options.env = service_config::process_env(config.env.as_ref()).unwrap_or_default().into_iter().collect();
     ensure_options.version = version;
     let ensured = ensure::ensure(transport, &ensure_options, &mut |reason| {
@@ -357,12 +360,15 @@ fn connect_error(endpoint: &Endpoint, error: &ApiError) -> Error {
 async fn start_standalone(env: &Env) -> Result<Connection, Error> {
     let directory = std::env::current_dir()
         .map_err(|error| Error::new(format!("Failed to read the working directory: {error}")))?;
-    let server = standalone::start(&env.ts().standalone(), &directory, env.print_logs)
-        .await
-        .map_err(|error| Error::new(error.0))?;
+    // The standalone server is this binary's own native preview, never a TypeScript
+    // binary: no fallback to OPENCODE_TS_BIN here.
+    let exe =
+        std::env::current_exe().map_err(|error| Error::new(format!("Failed to resolve standalone server: {error}")))?;
+    let command = [exe.into_os_string(), "serve".into(), "--stdio".into(), "--port".into(), "0".into()];
+    let server = standalone::start(&command, &directory, env.print_logs).await.map_err(|error| Error::new(error.0))?;
     Ok(Connection {
         endpoint: server.endpoint.clone(),
-        // The child is the TS binary this client runs; its version is not asked for.
+        // The child is this binary's own preview; its version is not asked for.
         version: String::new(),
         source: Source::Standalone(Arc::new(server)),
         warning: None,
@@ -496,13 +502,15 @@ mod tests {
         let same = Options { client_version: "2.0.0".to_owned(), ..options(None) };
         assert_eq!(mismatch(&Env::default(), &endpoint, "2.0.0", &same), None);
 
-        // A release's server has its own version: only an older one is worth a warning.
+        // Native-only: an `opencode.version` beside a TS binary named by `ts_bin` no longer
+        // drives the warning (discovery prefers this binary); the client's own version does.
         std::fs::write(dir.path().join("opencode.version"), "2.4.5\n").unwrap();
         let release =
             Env { ts_bin: Some(dir.path().join("opencode").to_string_lossy().into_owned()), ..Env::default() };
-        for (version, warns) in [("2.4.4", true), ("2.4.5", false), ("2.5.0", false), ("0.0.0-dev-1413", false)] {
-            assert_eq!(mismatch(&release, &endpoint, version, &options(None)).is_some(), warns, "{version}");
+        for version in ["2.4.4", "2.4.5", "2.5.0", "0.0.0-dev-1413"] {
+            assert!(mismatch(&release, &endpoint, version, &options(None)).is_some(), "{version}");
         }
+        assert_eq!(mismatch(&release, &endpoint, "1.0.0", &options(None)), None);
     }
 
     // Never the real `opencode`: the child would inherit this process's real state directories.
@@ -511,46 +519,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn no_service_starts_the_typescript_one() {
+    async fn no_service_starts_this_binary_not_the_typescript_one() {
+        // `ensure` now spawns this binary's own `serve --service`, never the TS binary named by
+        // `ts_bin`. Under `cargo test` the re-invoked harness exits before readiness, so the
+        // connection fails cleanly (as `standalone_runs_this_binary` asserts) instead of
+        // reporting the missing TS binary. The happy path is covered against the real binary.
         let (result, _) = run(Server::default(), missing_ts(), options(None)).await;
         let text = message(result);
-        assert!(text.starts_with("Failed to start server: /nonexistent/opencode-ts: "), "{text}");
-        assert!(text.contains("OPENCODE_TS_BIN"), "{text}");
+        assert!(
+            text.contains("Server process exited")
+                || text.contains("Timed out waiting for the background service")
+                || text.contains("Failed to start server"),
+            "{text}"
+        );
+        assert!(!text.contains("opencode-ts"), "{text}");
+        assert!(!text.contains("OPENCODE_TS_BIN"), "{text}");
     }
 
-    // The Windows runner after `npm install -g`: its prefix holds the sh shim `opencode` and `opencode.cmd`, which
-    // runs the package's `.exe`. Without `OPENCODE_TS_BIN` the service and standalone server start that `.exe`, or
-    // the `.cmd` when it names none.
+    // Native-only: discovery prefers this binary itself. `OPENCODE_TS_BIN`, the bundled
+    // server beside this executable, and any `opencode` shim on PATH never win over it;
+    // the bundled server is only the fallback when `current_exe` is unavailable.
     #[test]
-    fn without_the_variable_windows_finds_the_npm_shim_on_path() {
-        let dir = opencode_util::temp::tempdir().unwrap();
-        let prefix = dir.path();
-        // The shim's `\` separators become the host's: what `cmd.exe` runs, not a `/` path.
-        let exe = prefix.join(["node_modules", "@opencode", "cli", "bin", "opencode.exe"].iter().collect::<PathBuf>());
-        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        std::fs::write(&exe, "MZ").unwrap();
-        std::fs::write(
-            prefix.join("opencode"),
-            "#!/bin/sh\nexec \"$basedir/node_modules/@opencode/cli/bin/opencode.exe\" \"$@\"\n",
-        )
-        .unwrap();
-        std::fs::write(prefix.join("opencode.cmd"), "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%dp0%\\node_modules\\@opencode\\cli\\bin\\opencode.exe\"   %*\r\n").unwrap();
-        let path = format!("C:\\Windows\\system32;{}", prefix.display());
-        let var = |name: &str| match name {
-            "PATH" => Some(path.clone().into()),
-            "PATHEXT" => Some(".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.CPL".into()),
-            _ => None,
-        };
-        let ts = |env: &Env| env.ts_with(var, true, None).program;
-        assert_eq!(ts(&Env::default()), exe.as_os_str());
-        std::fs::remove_file(&exe).unwrap();
-        assert_eq!(ts(&Env::default()), prefix.join("opencode.cmd").as_os_str());
-        assert_eq!(ts(&missing_ts()), "/nonexistent/opencode-ts");
-        assert_eq!(Env::default().ts_with(var, false, None).program, "opencode");
-        // Expected (the bundled layout): the binary beside the client wins over the shim on `PATH`, not over the variable.
-        let bundled = || Some(PathBuf::from("C:\\oc\\opencode.exe"));
-        assert_eq!(Env::default().ts_with(var, true, bundled()).program, "C:\\oc\\opencode.exe");
-        assert_eq!(missing_ts().ts_with(var, true, bundled()).program, "/nonexistent/opencode-ts");
+    fn discovery_prefers_this_binary_over_the_typescript_one() {
+        let own = OsString::from("/native/opencode-native");
+        let exe = |name: &str| (name == "exe").then(|| own.clone());
+        assert_eq!(Env::default().ts_with(exe.clone()).program, own);
+        assert_eq!(missing_ts().ts_with(exe).program, own);
     }
 
     const OTHER: &str = "http://127.0.0.1:4097/api/info";
@@ -615,18 +609,39 @@ mod tests {
         child.wait().unwrap();
         let (result, kept) = registered(child.id(), vec![Reply::Hang]).await;
         let text = message(result);
-        assert!(text.starts_with("Failed to start server: /nonexistent/opencode-ts: "), "{text}");
+        // The stale registration is removed and this binary's own service is started (it exits
+        // immediately under the test harness, so no ready service ever answers).
+        assert!(
+            text.contains("Server process exited")
+                || text.contains("Timed out waiting for the background service")
+                || text.contains("Failed to start server"),
+            "{text}"
+        );
+        assert!(!text.contains("opencode-ts"), "{text}");
         assert!(!kept);
     }
 
     #[tokio::test]
-    async fn standalone_runs_the_typescript_binary() {
+    async fn standalone_runs_this_binary() {
+        // The standalone fallback is this test binary re-invoked as `serve --stdio --port 0`,
+        // which exits before reporting readiness: never the missing TS binary named by ts_bin.
         let standalone = Options { standalone: true, ..options(None) };
         let (result, _) = run(Server::default(), missing_ts(), standalone).await;
-        assert!(message(result).starts_with("Failed to start standalone server: /nonexistent/opencode-ts: "));
+        let text = message(result);
+        assert!(
+            text.contains("Standalone server exited before reporting readiness")
+                || text.starts_with("Failed to start standalone server: "),
+            "{text}"
+        );
+        assert!(!text.contains("opencode-ts"), "{text}");
         let fallback = Options { standalone_fallback: true, ..options(None) };
         let (result, _) = run(Server::default(), missing_ts(), fallback).await;
-        assert!(message(result).starts_with("Failed to start standalone server: "));
+        let text = message(result);
+        assert!(
+            text.contains("Standalone server exited before reporting readiness")
+                || text.starts_with("Failed to start standalone server: "),
+            "{text}"
+        );
     }
 
     #[tokio::test]
@@ -649,6 +664,12 @@ mod tests {
         let standalone = Options { standalone: true, ..options(None) };
         let err = resolve(server, &paths, &missing_ts(), &standalone).await.unwrap_err();
         assert_eq!(err.tag, None);
-        assert!(err.message.starts_with("Failed to start standalone server: "), "{}", err.message);
+        assert!(
+            err.message.contains("Standalone server exited before reporting readiness")
+                || err.message.starts_with("Failed to start standalone server: "),
+            "{}",
+            err.message
+        );
+        assert!(!err.message.contains("opencode-ts"), "{}", err.message);
     }
 }

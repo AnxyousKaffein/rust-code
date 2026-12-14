@@ -1,0 +1,9 @@
+{"name":"list asc","status":200,"body":{"ids":["ses_list_a","ses_list_b","ses_list_c"],"hasPrevious":true,"hasNext":true}}
+{"name":"list cursor next","status":200,"body":{"page1":["ses_list_a","ses_list_b"],"page2":["ses_list_c"]}}
+{"name":"list cursor previous","status":200,"body":{"ids":["ses_list_a","ses_list_b"]}}
+{"name":"list search","status":200,"body":{"ids":["ses_list_a","ses_list_c"]}}
+{"name":"list archived","status":200,"body":{"ids":["ses_list_c"]}}
+{"name":"list roots","status":200,"body":{"count":3}}
+{"name":"list directory","status":200,"body":{"count":3}}
+{"name":"list bad cursor","status":400,"body":{"_tag":"InvalidCursorError","message":"Invalid cursor"}}
+{"name":"list bad limit","status":400,"body":{"_tag":"InvalidRequestError","message":"Expected a value greater than 0\n  at [\"limit\"]","kind":"Query"}}

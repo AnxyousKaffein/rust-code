@@ -1,0 +1,3 @@
+{"name":"pty vt during alternate","status":200,"body":{"text":"\n\n\nALT-LINE"}}
+{"name":"pty vt after alternate","status":200,"body":{"text":"L1\nL2\nL3\nL4\nL5\nL6\nL7\nL8\nBACK"}}
+{"name":"pty vt read screen","status":200,"body":{"screen":{"text":"L6\nL7\nL8\nBACK\n","cols":20,"rows":5,"cursor":{"x":0,"y":4}}}}
