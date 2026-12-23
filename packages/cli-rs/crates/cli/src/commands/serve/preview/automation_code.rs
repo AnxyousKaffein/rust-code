@@ -229,10 +229,24 @@ fn tool_host(tool: &ResolvedTool, root: &str, ruleset: &opencode_api_types::Perm
                     Err(message) => Err(host_error(&message)),
                 },
                 ToolTarget::Builtin(name) => {
-                    // Unattended (TS automation policy): an unresolved `ask`
-                    // stands in for allow; an explicit deny still blocks.
+                    // Unattended (TS automation code run): the configured
+                    // ruleset is evaluated with ManagedPolicy against the
+                    // location statements; a `tool.use` deny carries its
+                    // message, a forced policy ask is the exact unattended
+                    // denial, and an unresolved ask stands in for allow
+                    // (TS `Permission.Unattended` catch-all grant).
+                    let statements = super::permission::statements_for(&root).await;
                     if super::runner::permission_is_denied(&ruleset, name, "*") {
                         return Err(host_error(&format!("Permission denied: {name}")));
+                    }
+                    match super::permission::tool_policy(&statements, name, &["*".to_owned()], None) {
+                        Some(super::permission::PolicyDecision::Deny { message }) => {
+                            return Err(host_error(&message));
+                        }
+                        Some(super::permission::PolicyDecision::Ask) => {
+                            return Err(host_error(&super::permission::unattended_message(name)));
+                        }
+                        None => {}
                     }
                     let tools = super::runner::preview_tools_for_automation(&root, &ruleset);
                     let Some(tool) = tools.iter().find(|tool| tool.name() == name.as_str()) else {

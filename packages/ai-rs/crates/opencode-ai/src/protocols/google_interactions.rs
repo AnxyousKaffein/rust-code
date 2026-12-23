@@ -298,6 +298,15 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
         timeouts: TimeoutConfig,
         options: &'a RunOptions,
     ) -> BoxFuture<'a, Result<EventStream>> {
+        // TS `google-ai-plan` builtin `http.request` hook: the per-user
+        // quota endpoint takes the plan token as a Bearer token (not
+        // `x-goog-api-key`) under `:createPerUserQuota`, with a plain
+        // `opencode/<semver>` User-Agent.
+        let compiled = if request.model.provider().as_str() == "google-ai-plan" {
+            apply_per_user_quota_hook(compiled)
+        } else {
+            compiled
+        };
         execute_interactions_stream(
             request.clone(),
             compiled,
@@ -306,6 +315,58 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
             options.middlewares.clone(),
         )
     }
+}
+
+/// The TS `http.request` hook for `google-ai-plan` (see `execute_stream`):
+/// append `:createPerUserQuota` to the interactions path, move
+/// `x-goog-api-key` to `Authorization: Bearer`, and set the plain
+/// harness User-Agent. Version comes from `OPENCODE_GOOGLE_UA_VERSION`
+/// when set (probe seam), else this crate's version if it looks like
+/// semver, else `0.0.0` — mirroring TS's `ctx.app.version` rule.
+fn apply_per_user_quota_hook(mut compiled: CompiledRequest) -> CompiledRequest {
+    let request = &mut compiled.http_request;
+    if let Some(stripped) = request.url.strip_suffix("/interactions") {
+        request.url = format!("{stripped}/interactions:createPerUserQuota");
+    } else if let Some(pos) = request.url.find("/interactions?") {
+        request.url = format!(
+            "{}:createPerUserQuota{}",
+            &request.url[..pos],
+            &request.url[pos + "/interactions".len()..]
+        );
+    }
+    let mut token = None;
+    request.headers.retain(|key, value| {
+        if key.eq_ignore_ascii_case("x-goog-api-key") {
+            token = Some(value.clone());
+            false
+        } else {
+            true
+        }
+    });
+    if let Some(token) = token {
+        request
+            .headers
+            .insert("authorization".into(), format!("Bearer {token}"));
+    }
+    let version = std::env::var("OPENCODE_GOOGLE_UA_VERSION")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            let version = env!("CARGO_PKG_VERSION");
+            let digits: String = version
+                .chars()
+                .take_while(|ch| ch.is_ascii_digit() || *ch == '.')
+                .collect();
+            if version.starts_with(&digits) && digits.matches('.').count() >= 2 {
+                version.to_owned()
+            } else {
+                "0.0.0".to_owned()
+            }
+        });
+    request
+        .headers
+        .insert("user-agent".into(), format!("opencode/{version}"));
+    compiled
 }
 
 /// Execute a Google Interactions request with transparent multi-hop `requires_continuation` and

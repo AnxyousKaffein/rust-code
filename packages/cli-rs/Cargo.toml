@@ -43,9 +43,10 @@ opencode-ui = { path = "crates/ui" }
 opencode-util = { path = "crates/util" }
 # The Rust AI SDK (`packages/ai-rs`), used only by the native server preview's model step: it
 # ships its own lockfile and workspace, so the path points at its crate directly. Default
-# features stay off: the preview needs only the OpenAI-compatible chat provider and the reqwest
+# features stay off: the preview needs the chat/responses/messages/generate-content language
+# providers (native packages and `aisdk:` specs that map onto them) plus the reqwest
 # transport, which its `native-stdio-preview` feature opts into.
-opencode-ai = { path = "../ai-rs/crates/opencode-ai", default-features = false, features = ["openai-compatible", "reqwest-transport", "rustls-ring", "image", "transcription", "decision", "video"] }
+opencode-ai = { path = "../ai-rs/crates/opencode-ai", default-features = false, features = ["openai-compatible", "openai", "anthropic-compatible", "google", "google-vertex", "amazon-bedrock", "alibaba", "venice", "typesafe-ai", "elevenlabs", "assemblyai", "deepgram", "byteplus", "volcengine", "sap-ai", "watsonx", "gitlab", "reqwest-transport", "rustls-ring", "image", "transcription", "decision", "video"] }
 
 # OpenTUI's Rust crates (`packages/rust` of anomalyco/opentui), pinned exactly to a release on crates.io. The crate
 # has no native library: script/opentui-native.ts installs the release's, checked against its table; see README.md.
@@ -66,6 +67,10 @@ icu_collator = { version = "2.4", default-features = false, features = ["compile
 # `cargo update` cannot bring 1.2 back.
 idna_adapter = "=1.0.0"
 indexmap = { version = "2", features = ["serde"] }
+# Machine link transport (TS `@number0/iroh`): QUIC endpoint for the same
+# Noise_XX link the WebSocket route serves. Default features off in the
+# crate manifest below; the preview opts into its QUIC endpoint only.
+iroh = { version = "1", default-features = false, features = ["tls-ring"] }
 libc = "0.2"
 log = { version = "0.4", features = ["std"] }
 memchr = "2"

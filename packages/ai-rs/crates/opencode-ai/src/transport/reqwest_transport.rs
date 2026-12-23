@@ -30,6 +30,29 @@ impl ReqwestTransport {
         Self { client }
     }
 
+    /// Build a brand-new `reqwest::Client` (own connection pool) with the
+    /// same TLS backend as [`Self::default_client`]. For work on a
+    /// different tokio runtime than the one that first used the shared
+    /// client: a pooled connection bound to that runtime's reactor never
+    /// wakes on another runtime.
+    pub fn fresh_client() -> reqwest::Client {
+        #[cfg(feature = "rustls-ring")]
+        {
+            reqwest::Client::builder()
+                .tls_backend_preconfigured(rustls::ClientConfig::clone(&tls_config()))
+                .pool_max_idle_per_host(IDLE_CONNECTIONS_PER_HOST)
+                .build()
+                .expect("fresh reqwest client with preconfigured rustls builds")
+        }
+        #[cfg(not(feature = "rustls-ring"))]
+        {
+            reqwest::Client::builder()
+                .pool_max_idle_per_host(IDLE_CONNECTIONS_PER_HOST)
+                .build()
+                .expect("fresh reqwest client builds")
+        }
+    }
+
     /// Build a `reqwest::Client` using the crate's configured TLS backend.
     pub fn default_client() -> reqwest::Client {
         #[cfg(feature = "rustls-ring")]

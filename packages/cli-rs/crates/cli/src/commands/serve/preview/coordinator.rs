@@ -56,6 +56,11 @@ pub(super) struct Coordinator {
     inner: Arc<Mutex<Inner>>,
     drain: Arc<DrainFn>,
     bus: Option<super::event_bus::EventBus>,
+    /// Runtime that owns drains. Captured where the coordinator is built
+    /// (the server runtime); wakes arriving from short-lived runtimes
+    /// (plugin commands on blocking threads) must still spawn there, or
+    /// the drain dies with the caller's runtime.
+    handle: Option<tokio::runtime::Handle>,
 }
 
 impl Coordinator {
@@ -70,6 +75,7 @@ impl Coordinator {
             inner: Arc::new(Mutex::new(Inner { executions: HashMap::new(), next_generation: 0 })),
             drain: Arc::new(move |id, force, promotable, stopped| Box::pin(drain(id, force, promotable, stopped))),
             bus: None,
+            handle: tokio::runtime::Handle::try_current().ok(),
         }
     }
 
@@ -166,7 +172,15 @@ impl Coordinator {
         }
         let coordinator = self.clone();
         let key = session_id.to_owned();
-        tokio::spawn(async move { coordinator.run_execution(key, generation, force, scope, stopped).await });
+        let run = async move { coordinator.run_execution(key, generation, force, scope, stopped).await };
+        match &self.handle {
+            Some(handle) => {
+                handle.spawn(run);
+            }
+            None => {
+                tokio::spawn(run);
+            }
+        }
     }
 
     async fn run_execution(

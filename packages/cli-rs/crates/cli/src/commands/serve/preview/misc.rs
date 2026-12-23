@@ -218,6 +218,7 @@ struct Bundle {
     entry: String,
     manifest: serde_json::Value,
     assets: Vec<(String, Vec<u8>)>,
+    server_files: Vec<(String, Vec<u8>)>,
     published: Vec<(String, Vec<u8>)>,
     needs_spa: bool,
     needs_server: bool,
@@ -264,6 +265,7 @@ fn read_bundle(
             entry,
             manifest: serde_json::json!({ "spa": false, "bindings": [], "crons": [] }),
             assets: files.to_vec(),
+            server_files: Vec::new(),
             published: files.to_vec(),
             needs_spa: false,
             needs_server: false,
@@ -413,12 +415,111 @@ fn read_bundle(
         entry,
         manifest,
         assets: asset_files,
+        server_files,
         published,
         needs_spa: spa,
         needs_server: server.is_some(),
         needs_bindings: binding_kinds,
         needs_cron: has_crons,
     })
+}
+
+fn bundle_needs(bundle: &Bundle) -> Vec<String> {
+    let mut needs: Vec<String> = Vec::new();
+    if !bundle.assets.is_empty() {
+        needs.push("static".into());
+    }
+    if bundle.needs_spa {
+        needs.push("spa".into());
+    }
+    if bundle.needs_server {
+        needs.push("server-code".into());
+    }
+    needs.extend(bundle.needs_bindings.iter().cloned());
+    if bundle.needs_cron {
+        needs.push("cron".into());
+    }
+    needs
+}
+
+/// TS `requireSupport` for one provider: capabilities + audience fit,
+/// with the capable-provider list in the failure message. Returns the
+/// reply to send, or `None` when the provider fits.
+fn require_support_for(
+    provider_id: &str,
+    capabilities: &[String],
+    audiences: &[String],
+    needs: &[String],
+    visibility: &str,
+    all_providers: &[(String, Vec<String>, Vec<String>)],
+    chosen: Option<&str>,
+) -> Option<(StatusCode, Bytes)> {
+    let fits = audiences.iter().any(|a| a == visibility) && needs.iter().all(|need| capabilities.contains(need));
+    if fits {
+        return None;
+    }
+    let mut lacks: Vec<String> = needs.iter().filter(|need| !capabilities.contains(*need)).cloned().collect();
+    if !audiences.iter().any(|a| a == visibility) {
+        lacks.push(format!("{visibility} artifacts"));
+    }
+    let capable: Vec<String> = all_providers
+        .iter()
+        .filter(|(_, caps, auds)| {
+            let audience_ok = chosen.is_none() || chosen.is_some_and(|want| auds.iter().any(|a| a == want));
+            audience_ok && needs.iter().all(|need| caps.contains(need))
+        })
+        .map(|(id, _, _)| id.clone())
+        .collect();
+    let suffix = if capable.is_empty() {
+        "No active provider can.".to_owned()
+    } else {
+        format!("Active providers that can: {}.", capable.join(", "))
+    };
+    match artifact_invalid(
+        format!(
+            "Provider {provider_id} can't publish this artifact: it doesn't support {}. {}",
+            lacks.join(", "),
+            suffix
+        ),
+        "provider",
+    ) {
+        Ok(reply) => Some(reply),
+        Err(_) => None,
+    }
+}
+
+/// Resolves the publishing provider for an artifact root: `requested`
+/// or the selected default (`local` when none). Returns
+/// `(id, owner, capabilities, audiences, default_audience)` with
+/// `owner = None` for the server's local provider.
+async fn resolve_artifact_provider(
+    root: &str,
+    requested: Option<&str>,
+) -> error::Result<
+    Option<(String, Option<std::sync::Arc<super::pluginexec::LoadedPlugin>>, Vec<String>, Vec<String>, String)>,
+> {
+    let (providers, default_id) = super::pluginexec::artifact_providers_for_root(root).await;
+    let target = requested.map(ToOwned::to_owned).unwrap_or_else(|| default_id.clone());
+    if target == "local" {
+        return Ok(Some((
+            "local".to_owned(),
+            None,
+            vec!["static".to_owned()],
+            vec!["local".to_owned()],
+            "local".to_owned(),
+        )));
+    }
+    let Some(found) = providers.iter().find(|provider| provider.id == target) else {
+        return Ok(None);
+    };
+    let owner = super::pluginexec::artifact_provider_owner(root, &target).await;
+    Ok(Some((
+        found.id.clone(),
+        owner,
+        found.capabilities.clone(),
+        found.audiences.clone(),
+        found.default_audience.clone(),
+    )))
 }
 
 fn require_support(bundle: &Bundle, visibility: &str) -> error::Result<Option<(StatusCode, Bytes)>> {
@@ -637,18 +738,44 @@ pub(super) async fn artifact_providers(
             if let Some(reply) = require_enabled(&project_id).await? {
                 return Ok(reply);
             }
+            let (plugin_providers, default_id) =
+                super::pluginexec::artifact_providers_for_root_cached(&location_ref.directory.0).await;
+            let mut data = vec![serde_json::json!({
+                "id": "local",
+                "name": "Local",
+                "capabilities": ["static"],
+                "audiences": ["local"],
+                "defaultAudience": "local",
+                "default": default_id == "local",
+            })];
+            for provider in plugin_providers {
+                data.push(serde_json::json!({
+                    "id": provider.id,
+                    "name": provider.name,
+                    "capabilities": provider.capabilities,
+                    "audiences": provider.audiences,
+                    "defaultAudience": provider.default_audience,
+                    "default": provider.id == default_id,
+                }));
+            }
+            data.sort_by(|a, b| {
+                let a_default = a.get("default").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                let b_default = b.get("default").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                match (b_default, a_default) {
+                    (true, false) => std::cmp::Ordering::Less,
+                    (false, true) => std::cmp::Ordering::Greater,
+                    _ => a
+                        .get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .cmp(b.get("name").and_then(serde_json::Value::as_str).unwrap_or("")),
+                }
+            });
             json(
                 StatusCode::OK,
                 serde_json::json!({
                     "location": { "directory": location_ref.directory },
-                    "data": [{
-                        "id": "local",
-                        "name": "Local",
-                        "capabilities": ["static"],
-                        "audiences": ["local"],
-                        "defaultAudience": "local",
-                        "default": true,
-                    }],
+                    "data": data,
                 }),
             )
         }
@@ -703,17 +830,181 @@ pub(super) async fn artifact_get(
             let Some(row) = store.artifact_row(&project_id, id).await? else {
                 return artifact_not_found(id);
             };
-            let files = read_snapshot(id).await?;
+            let snapshot = read_snapshot(id).await?;
+            // Live read (TS `Artifact.get`): when the row's provider can
+            // read and the destination still matches, the live public
+            // assets replace the snapshot's and the merged set is saved
+            // back as the new snapshot. Otherwise serve the snapshot.
+            let root_dir = location_ref.directory.0.clone();
+            let mut files: std::collections::BTreeMap<String, Vec<u8>> = snapshot.clone();
+            let mut source = "snapshot";
+            if row.provider != "local"
+                && let Some((provider_id, Some(owner), _, _, _)) =
+                    resolve_artifact_provider(&root_dir, Some(row.provider.as_str())).await?
+            {
+                let destination_ok = match &row.destination {
+                    None => true,
+                    Some(stored) => match owner
+                        .call_artifact_provider(
+                            &provider_id,
+                            "destination",
+                            serde_json::json!({ "id": id, "title": row.title, "receipt": serde_json::from_str::<serde_json::Value>(&row.receipt_json.clone().unwrap_or_default()).unwrap_or(serde_json::Value::Null) }),
+                        )
+                        .await
+                    {
+                        Ok(serde_json::Value::String(now)) => &now == stored,
+                        _ => false,
+                    },
+                };
+                if destination_ok {
+                    let receipt =
+                        serde_json::from_str::<serde_json::Value>(&row.receipt_json.clone().unwrap_or_default())
+                            .unwrap_or(serde_json::Value::Null);
+                    if let Ok(live) = owner
+                        .call_artifact_provider(
+                            &provider_id,
+                            "read",
+                            serde_json::json!({ "id": id, "receipt": receipt }),
+                        )
+                        .await
+                        && let Some(live_map) = live.as_object()
+                    {
+                        use base64::{Engine as _, engine::general_purpose::STANDARD};
+                        let assets_root =
+                            manifest_of(&row).get("assets").and_then(serde_json::Value::as_str).map(ToOwned::to_owned);
+                        let has_manifest = snapshot.contains_key(MANIFEST_FILE);
+                        let mut merged: std::collections::BTreeMap<String, Vec<u8>> = std::collections::BTreeMap::new();
+                        for (path, bytes) in &snapshot {
+                            let in_assets = assets_root.as_ref().is_none_or(|root| within(root, path));
+                            if has_manifest && in_assets {
+                                continue;
+                            }
+                            merged.insert(path.clone(), bytes.clone());
+                        }
+                        for (path, value) in live_map {
+                            let bytes = value
+                                .as_str()
+                                .and_then(|text| STANDARD.decode(text).ok())
+                                .or_else(|| {
+                                    value.as_array().and_then(|arr| {
+                                        arr.iter()
+                                            .filter_map(serde_json::Value::as_u64)
+                                            .map(|n| n as u8)
+                                            .collect::<Vec<u8>>()
+                                            .into()
+                                    })
+                                })
+                                .unwrap_or_default();
+                            let full = match &assets_root {
+                                Some(root) => format!("{root}/{path}"),
+                                None => path.clone(),
+                            };
+                            merged.insert(full, bytes);
+                        }
+                        files = merged;
+                        source = "live";
+                        let snapshot_vec: Vec<(String, Vec<u8>)> =
+                            files.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                        let _ = write_snapshot(id, &snapshot_vec).await;
+                    }
+                }
+            }
             let (inline, omitted) = inline_files(&files, &row.entry);
             json(
                 StatusCode::OK,
                 serde_json::json!({
                     "location": { "directory": location_ref.directory },
-                    "data": { "info": row_info(&row), "files": inline, "omitted": omitted, "source": "snapshot" },
+                    "data": { "info": row_info(&row), "files": inline, "omitted": omitted, "source": source },
                 }),
             )
         }
         Err(reply) => Ok(reply),
+    }
+}
+
+fn provider_error_reply(provider_id: &str, message: String) -> error::Result<(StatusCode, Bytes)> {
+    json(
+        StatusCode::BAD_GATEWAY,
+        opencode_api_types::ProviderRequestError {
+            tag: opencode_api_types::ProviderRequestError::TAG.into(),
+            provider_id: provider_id.to_owned(),
+            reason: opencode_api_types::ProviderRequestErrorReason::Provider,
+            message,
+            status: None,
+            retry_after_ms: None,
+        },
+    )
+}
+
+/// TS `ArtifactPublishInput` from a read bundle: assets as
+/// `{bytes (base64), contentType}`, server files as base64 strings.
+/// Asset paths are relative to the assets root (bundle.assets), and
+/// server files keep their artifact-relative paths.
+fn publish_input(
+    bundle: &Bundle,
+    id: &str,
+    title: &str,
+    visibility: &str,
+    destination: &str,
+    receipt: Option<&str>,
+    session_id: Option<&str>,
+) -> serde_json::Value {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let mut assets = serde_json::Map::new();
+    for (path, bytes) in &bundle.assets {
+        assets.insert(
+            path.clone(),
+            serde_json::json!({
+                "bytes": STANDARD.encode(bytes),
+                "contentType": content_type_of(path),
+            }),
+        );
+    }
+    let mut server_files = serde_json::Map::new();
+    for (path, bytes) in &bundle.server_files {
+        server_files.insert(path.clone(), serde_json::json!(STANDARD.encode(bytes)));
+    }
+    let mut input = serde_json::json!({
+        "id": id,
+        "title": title,
+        "entry": bundle.entry,
+        "visibility": visibility,
+        "destination": destination,
+        "manifest": bundle.manifest,
+        "assets": assets,
+        "serverFiles": server_files,
+    });
+    if let Some(receipt) = receipt
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(receipt)
+    {
+        input["receipt"] = value;
+    }
+    if let Some(session_id) = session_id {
+        input["sessionID"] = serde_json::json!(session_id);
+    }
+    input
+}
+
+fn content_type_of(path: &str) -> &'static str {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".html") || lower.ends_with(".htm") {
+        "text/html"
+    } else if lower.ends_with(".js") || lower.ends_with(".mjs") {
+        "text/javascript"
+    } else if lower.ends_with(".css") {
+        "text/css"
+    } else if lower.ends_with(".json") {
+        "application/json"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".wasm") {
+        "application/wasm"
+    } else {
+        "application/octet-stream"
     }
 }
 
@@ -760,12 +1051,29 @@ pub(super) async fn artifact_create(
                 Ok(bundle) => bundle,
                 Err((reason, field)) => return artifact_invalid(reason, field),
             };
-            let provider = input.provider.as_deref().unwrap_or("local");
-            if provider != "local" {
-                return provider_not_found(provider);
+            let root_dir = location_ref.directory.0.clone();
+            let Some((provider_id, owner, capabilities, audiences, default_audience)) =
+                resolve_artifact_provider(&root_dir, input.provider.as_deref()).await?
+            else {
+                return provider_not_found(input.provider.as_deref().unwrap_or("local"));
+            };
+            let visibility = input.visibility.clone().unwrap_or_else(|| default_audience.clone());
+            let (all_providers, _) = super::pluginexec::artifact_providers_for_root(&root_dir).await;
+            let mut catalog: Vec<(String, Vec<String>, Vec<String>)> =
+                vec![("local".to_owned(), vec!["static".to_owned()], vec!["local".to_owned()])];
+            for entry in &all_providers {
+                catalog.push((entry.id.clone(), entry.capabilities.clone(), entry.audiences.clone()));
             }
-            let visibility = input.visibility.clone().unwrap_or_else(|| "local".to_owned());
-            if let Some(reply) = require_support(&bundle, &visibility)? {
+            let needs = bundle_needs(&bundle);
+            if let Some(reply) = require_support_for(
+                &provider_id,
+                &capabilities,
+                &audiences,
+                &needs,
+                &visibility,
+                &catalog,
+                input.visibility.as_deref(),
+            ) {
                 return Ok(reply);
             }
             let id = format!("art_{}", opencode_api::id::ascending());
@@ -773,20 +1081,65 @@ pub(super) async fn artifact_create(
             let manifest = bundle.manifest.clone();
             let published = bundle.published.clone();
             let entry = bundle.entry.clone();
+            // Plugin-provider publish (TS `provider.create`): destination
+            // first, then create with the publish input; snapshot + row
+            // persist url/receipt/destination from the result.
+            let (url, receipt_json, destination) = if let Some(owner) = &owner {
+                let destination = match owner
+                    .call_artifact_provider(
+                        &provider_id,
+                        "destination",
+                        serde_json::json!({ "id": id, "title": title }),
+                    )
+                    .await
+                {
+                    Ok(serde_json::Value::String(text)) => text,
+                    Ok(_) => return provider_error_reply(&provider_id, "destination must return a string".to_owned()),
+                    Err(message) => return provider_error_reply(&provider_id, message),
+                };
+                if destination.contains('*') || destination.contains('?') {
+                    return provider_error_reply(
+                        &provider_id,
+                        format!("Destination {destination} must not contain * or ?"),
+                    );
+                }
+                let publish_input =
+                    publish_input(&bundle, &id, &title, &visibility, &destination, None, input.session_id.as_deref());
+                match owner.call_artifact_provider(&provider_id, "create", publish_input).await {
+                    Ok(published) => {
+                        let url = published
+                            .get("url")
+                            .and_then(serde_json::Value::as_str)
+                            .map(ToOwned::to_owned)
+                            .unwrap_or_else(|| view_url(&id));
+                        let receipt = published
+                            .get("receipt")
+                            .filter(|value| !value.is_null())
+                            .map(|value| serde_json::to_string(value).unwrap_or_default());
+                        (url, receipt, Some(destination))
+                    }
+                    Err(message) => return provider_error_reply(&provider_id, message),
+                }
+            } else {
+                (view_url(&id), None, Some("local".to_owned()))
+            };
             write_snapshot(&id, &published).await?;
-            let row = row_of(
+            let mut row = row_of(
                 &project_id,
-                &location_ref.directory.0,
+                &root_dir,
                 &id,
                 input.session_id.clone(),
                 title,
                 entry,
-                view_url(&id),
+                url,
                 Some(visibility),
                 &manifest,
                 now,
                 now,
             );
+            row.provider = provider_id.clone();
+            row.destination = destination;
+            row.receipt_json = receipt_json;
             store.artifact_insert(&row).await?;
             json(
                 StatusCode::OK,
@@ -881,9 +1234,98 @@ pub(super) async fn artifact_update(
                 Ok(bundle) => bundle,
                 Err((reason, field)) => return artifact_invalid(reason, field),
             };
-            let visibility = existing.visibility.clone().unwrap_or_else(|| "local".to_owned());
-            if let Some(reply) = require_support(&bundle, &visibility)? {
+            let root_dir = location_ref.directory.0.clone();
+            let Some((provider_id, owner, capabilities, audiences, default_audience)) =
+                resolve_artifact_provider(&root_dir, Some(existing.provider.as_str())).await?
+            else {
+                return provider_not_found(&existing.provider);
+            };
+            let visibility = existing.visibility.clone().unwrap_or_else(|| default_audience.clone());
+            let (all_providers, _) = super::pluginexec::artifact_providers_for_root(&root_dir).await;
+            let mut catalog: Vec<(String, Vec<String>, Vec<String>)> =
+                vec![("local".to_owned(), vec!["static".to_owned()], vec!["local".to_owned()])];
+            for entry in &all_providers {
+                catalog.push((entry.id.clone(), entry.capabilities.clone(), entry.audiences.clone()));
+            }
+            let needs = bundle_needs(&bundle);
+            if let Some(reply) = require_support_for(
+                &provider_id,
+                &capabilities,
+                &audiences,
+                &needs,
+                &visibility,
+                &catalog,
+                Some(visibility.as_str()),
+            ) {
                 return Ok(reply);
+            }
+            // Destination pinning (TS `requireDestination`): the row's
+            // stored destination must equal the provider's current one
+            // (a null destination may be confirmed via `read`).
+            let mut published_url: Option<String> = None;
+            let mut published_receipt: Option<String> = None;
+            if let Some(owner) = &owner {
+                let destination_now = match owner
+                    .call_artifact_provider(
+                        &provider_id,
+                        "destination",
+                        serde_json::json!({ "id": id, "title": existing.title, "receipt": serde_json::from_str::<serde_json::Value>(&existing.receipt_json.clone().unwrap_or_default()).unwrap_or(serde_json::Value::Null) }),
+                    )
+                    .await
+                {
+                    Ok(serde_json::Value::String(text)) => text,
+                    Ok(_) => return provider_error_reply(&provider_id, "destination must return a string".to_owned()),
+                    Err(message) => return provider_error_reply(&provider_id, message),
+                };
+                if let Some(stored) = &existing.destination {
+                    if *stored != destination_now {
+                        return artifact_invalid(
+                            format!(
+                                "Artifact {id} was published to {stored}, but provider {provider_id} now publishes to {destination_now}. Switch back to change or delete it."
+                            ),
+                            "provider",
+                        );
+                    }
+                } else {
+                    // Null destination before pinning existed: confirm
+                    // via a live read (TS `requireDestination`).
+                    let confirmed = owner
+                        .call_artifact_provider(
+                            &provider_id,
+                            "read",
+                            serde_json::json!({ "id": id, "receipt": serde_json::from_str::<serde_json::Value>(&existing.receipt_json.clone().unwrap_or_default()).unwrap_or(serde_json::Value::Null) }),
+                        )
+                        .await
+                        .is_ok();
+                    if !confirmed {
+                        return artifact_invalid(
+                            format!(
+                                "Provider {provider_id} couldn't confirm artifact {id} at {destination_now}, so it isn't changed or deleted there."
+                            ),
+                            "provider",
+                        );
+                    }
+                }
+                let session_for_publish = input.session_id.clone().or_else(|| existing.session_id.clone());
+                let publish_input = publish_input(
+                    &bundle,
+                    id,
+                    &title,
+                    &visibility,
+                    &destination_now,
+                    existing.receipt_json.as_deref(),
+                    session_for_publish.as_deref(),
+                );
+                match owner.call_artifact_provider(&provider_id, "update", publish_input).await {
+                    Ok(published) => {
+                        published_url = published.get("url").and_then(serde_json::Value::as_str).map(ToOwned::to_owned);
+                        published_receipt = published
+                            .get("receipt")
+                            .filter(|value| !value.is_null())
+                            .map(|value| serde_json::to_string(value).unwrap_or_default());
+                    }
+                    Err(message) => return provider_error_reply(&provider_id, message),
+                }
             }
             let now = opencode_util::time::now_ms() as i64;
             let session_id = input.session_id.clone().or_else(|| existing.session_id.clone());
@@ -892,7 +1334,12 @@ pub(super) async fn artifact_update(
             row.title = title;
             row.entry = bundle.entry.clone();
             row.manifest_json = serde_json::to_string(&bundle.manifest).unwrap_or_default();
-            row.url = if row.url.is_empty() { view_url(id) } else { row.url.clone() };
+            row.url = published_url
+                .or_else(|| if row.url.is_empty() { Some(view_url(id)) } else { Some(row.url.clone()) })
+                .unwrap_or_default();
+            if published_receipt.is_some() {
+                row.receipt_json = published_receipt;
+            }
             row.visibility = Some(visibility);
             row.time_updated = now;
             write_snapshot(id, &bundle.published).await?;
@@ -928,9 +1375,63 @@ pub(super) async fn artifact_remove(
             if let Some(reply) = require_enabled(&project_id).await? {
                 return Ok(reply);
             }
-            let Some(_row) = store.artifact_row(&project_id, id).await? else {
+            let Some(row) = store.artifact_row(&project_id, id).await? else {
                 return artifact_not_found(id);
             };
+            if row.provider != "local" {
+                let root_dir = location::requested(query, directory)?.0.directory.0;
+                let Some((provider_id, owner, _, _, _)) =
+                    resolve_artifact_provider(&root_dir, Some(row.provider.as_str())).await?
+                else {
+                    return provider_not_found(&row.provider);
+                };
+                if let Some(owner) = &owner {
+                    let destination_now = match owner
+                        .call_artifact_provider(
+                            &provider_id,
+                            "destination",
+                            serde_json::json!({ "id": id, "title": row.title, "receipt": serde_json::from_str::<serde_json::Value>(&row.receipt_json.clone().unwrap_or_default()).unwrap_or(serde_json::Value::Null) }),
+                        )
+                        .await
+                    {
+                        Ok(serde_json::Value::String(text)) => text,
+                        Ok(_) => return provider_error_reply(&provider_id, "destination must return a string".to_owned()),
+                        Err(message) => return provider_error_reply(&provider_id, message),
+                    };
+                    let pinned = match &row.destination {
+                        Some(stored) => *stored == destination_now,
+                        None => owner
+                            .call_artifact_provider(
+                                &provider_id,
+                                "read",
+                                serde_json::json!({ "id": id, "receipt": serde_json::from_str::<serde_json::Value>(&row.receipt_json.clone().unwrap_or_default()).unwrap_or(serde_json::Value::Null) }),
+                            )
+                            .await
+                            .is_ok(),
+                    };
+                    if !pinned {
+                        let reason = match &row.destination {
+                            Some(stored) => format!(
+                                "Artifact {id} was published to {stored}, but provider {provider_id} now publishes to {destination_now}. Switch back to change or delete it."
+                            ),
+                            None => format!(
+                                "Provider {provider_id} couldn't confirm artifact {id} at {destination_now}, so it isn't changed or deleted there."
+                            ),
+                        };
+                        return artifact_invalid(reason, "provider");
+                    }
+                    if let Err(message) = owner
+                        .call_artifact_provider(
+                            &provider_id,
+                            "delete",
+                            serde_json::json!({ "id": id, "receipt": serde_json::from_str::<serde_json::Value>(&row.receipt_json.clone().unwrap_or_default()).unwrap_or(serde_json::Value::Null) }),
+                        )
+                        .await
+                    {
+                        return provider_error_reply(&provider_id, message);
+                    }
+                }
+            }
             if let Ok(dir) = item_dir(id) {
                 let _ = tokio::fs::remove_dir_all(dir).await;
             }

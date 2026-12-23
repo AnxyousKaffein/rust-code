@@ -294,6 +294,33 @@ async fn machines_enabled() -> bool {
     super::flag::enabled(&root, "machines").await
 }
 
+/// Configured iroh relays from the global config
+/// (`experimental.machine_relays`, TS `baseConfigMachineRelays`):
+/// `None` when unset (-> n0 defaults), `Some(None)` for `false`/empty
+/// (-> relays disabled), `Some(Some(urls))` for a custom list. The
+/// last document defining the key wins, like the flag resolution.
+pub(super) async fn machine_relays() -> Option<Option<Vec<String>>> {
+    let root = super::global_config_root("");
+    let entries = super::startup::entries_for(&root).await.ok()?;
+    for entry in entries.iter().rev() {
+        let opencode_api_types::ConfigEntry::Document(document) = entry else { continue };
+        let Some(experimental) = &document.info.experimental else { continue };
+        let Some(value) = &experimental.machine_relays else { continue };
+        return Some(match value {
+            opencode_api_types::ConfigEntryDocumentInfoExperimentalMachineRelays::Array(urls) => {
+                if urls.is_empty() {
+                    None
+                } else {
+                    Some(urls.clone())
+                }
+            }
+            opencode_api_types::ConfigEntryDocumentInfoExperimentalMachineRelays::Bool(false) => None,
+            _ => return None,
+        });
+    }
+    None
+}
+
 async fn require_enabled() -> error::Result<Option<error::Result<(StatusCode, Bytes)>>> {
     if machines_enabled().await { Ok(None) } else { Ok(Some(forbidden())) }
 }
@@ -307,6 +334,10 @@ pub(super) struct LiveState {
     pub(super) arch: String,
     pub(super) version: Option<String>,
     pub(super) home: Option<String>,
+    /// Transport description of the live connection (TS
+    /// `carrier.describe()` read at list time): websocket on the WS
+    /// route, iroh+route on the QUIC route.
+    pub(super) connection: Option<opencode_api_types::MachineTransport>,
 }
 
 #[derive(Clone)]
@@ -872,10 +903,11 @@ struct AddInput {
 #[derive(Deserialize)]
 struct ReachInput {
     #[serde(rename = "type")]
-    #[allow(dead_code)]
     kind: String,
     #[serde(default)]
     url: Option<String>,
+    #[serde(default)]
+    relays: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -939,7 +971,9 @@ pub(super) async fn list(store: &Store) -> error::Result<(StatusCode, Bytes)> {
                     os: state.os.clone(),
                     arch: state.arch.clone(),
                     version: state.version.clone(),
-                    connection: Some(MachineTransport::Websocket(MachineTransportWebsocket { r#type: tag::Websocket })),
+                    connection: state.connection.clone().or_else(|| {
+                        Some(MachineTransport::Websocket(MachineTransportWebsocket { r#type: tag::Websocket }))
+                    }),
                 }),
                 Some(LiveStatus::Incompatible(reason)) => MachineStatus::Incompatible(MachineStatusIncompatible {
                     r#type: tag::Incompatible,
@@ -983,13 +1017,34 @@ pub(super) async fn add(body: Incoming, store: &Store) -> error::Result<(StatusC
         return invalid_name(&input.name);
     }
     let expires = now_ms() + INVITE_TTL_MS;
-    let reach: Vec<MachineInviteReachItem> = input
+    let mut reach: Vec<MachineInviteReachItem> = input
         .reach
         .iter()
         .map(|entry| {
-            MachineInviteReachItem::Url(MachineReach { r#type: tag::Url, url: entry.url.clone().unwrap_or_default() })
+            if entry.kind == "iroh" {
+                MachineInviteReachItem::Iroh(opencode_api_types::MachineInviteReachItemIroh {
+                    r#type: tag::Iroh,
+                    relays: entry.relays.clone(),
+                })
+            } else {
+                MachineInviteReachItem::Url(MachineReach {
+                    r#type: tag::Url,
+                    url: entry.url.clone().unwrap_or_default(),
+                })
+            }
         })
         .collect();
+    // TS `add`: explicit URLs first, then the bound iroh entry appended
+    // (bare for n0 defaults, with relays for a custom bind). Only when
+    // the endpoint actually bound in this process; waits for the
+    // shared bind like TS yielding the cached effect.
+    #[cfg(feature = "native-stdio-preview")]
+    if let Some(relays) = super::ws::await_iroh_bound().await {
+        reach.push(MachineInviteReachItem::Iroh(opencode_api_types::MachineInviteReachItemIroh {
+            r#type: tag::Iroh,
+            relays,
+        }));
+    }
     let reach_values: Vec<serde_json::Value> = reach.iter().map(reach_value).collect();
     let length = join_encoded_length(&reach_values, expires);
     if length > JOIN_MAX_LENGTH {
@@ -1764,6 +1819,13 @@ fn machine_of(path: &str) -> Option<String> {
 
 pub(super) fn home_public_key() -> error::Result<[u8; 32]> {
     Ok(home_identity()?.public)
+}
+
+/// The home Ed25519 seed (TS `Identity.seed`): the iroh endpoint's
+/// secret key derives its endpoint id from exactly these bytes, so the
+/// id always equals the `home` public key of every join string.
+pub(super) fn home_seed() -> error::Result<[u8; 32]> {
+    Ok(home_identity()?.seed)
 }
 
 pub(super) fn sign_home_identity(bytes: &[u8]) -> error::Result<[u8; 64]> {

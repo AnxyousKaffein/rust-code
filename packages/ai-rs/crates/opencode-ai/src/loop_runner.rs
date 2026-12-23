@@ -952,7 +952,13 @@ pub(crate) fn drive_loop(
                     }
                 }
                 LoopPhase::RunTools(step) => {
-                    let mut results = match ToolRuntime::run_tools_with_progress(&drv.tools, &step.calls, drv.progress.as_ref()).await {
+                    let mut results = match ToolRuntime::run_tools_with_progress(
+                        &drv.tools,
+                        &step.calls,
+                        drv.progress.as_ref(),
+                    )
+                    .await
+                    {
                         Ok(r) => r,
                         Err(err) => {
                             drv.phase = LoopPhase::Done;

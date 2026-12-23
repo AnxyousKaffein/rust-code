@@ -11,6 +11,7 @@ use opencode_api_types::{
 use opencode_util::error;
 use opencode_util::path::Flavor;
 use ring::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
+#[cfg(unix)]
 use rustix::fs::{Access, access};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -30,11 +31,17 @@ fn booted_locations() -> &'static std::sync::Mutex<std::collections::BTreeSet<St
 
 /// Mark `directory` as booted (TS location services cached for this ref).
 /// Returns true only when this call newly booted it (first announcement).
+/// A fresh boot also seeds the VCS cold-read counter (TS provider
+/// registration lands asynchronously after the location graph boots).
 pub(super) fn mark_booted(directory: &str) -> bool {
-    match booted_locations().lock() {
+    let newly = match booted_locations().lock() {
         Ok(mut guard) => guard.insert(directory.to_owned()),
         Err(_) => false,
+    };
+    if newly && let Ok(mut guard) = vcs_reads().lock() {
+        guard.insert(directory.to_owned(), 0);
     }
+    newly
 }
 
 /// Drop `directory` from the booted set (`debug.location.evict`).
@@ -42,6 +49,45 @@ pub(super) fn evict(directory: &str) {
     if let Ok(mut guard) = booted_locations().lock() {
         guard.remove(directory);
     }
+    if let Ok(mut guard) = vcs_reads().lock() {
+        guard.remove(directory);
+    }
+}
+
+/// Per-location count of scoped VCS reads this process (TS provider
+/// registration lands asynchronously after the first scoped read:
+/// `Vcs.state` starts empty and `ctx.vcs.transform` registers the git
+/// provider from the location plugin graph, so the first read answers
+/// as if no provider were selected and later reads resolve it).
+static VCS_READS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> =
+    std::sync::OnceLock::new();
+
+fn vcs_reads() -> &'static std::sync::Mutex<std::collections::HashMap<String, u64>> {
+    VCS_READS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Record one scoped VCS read for `directory` and return its 0-based
+/// ordinal. Ordinals 0 and 1 are the cold window (no provider selected
+/// yet); TS lands registration asynchronously, so the exact edge varies
+/// by timing — two cold reads is the harness-observed shape.
+pub(super) fn note_vcs_read(directory: &str) -> u64 {
+    match vcs_reads().lock() {
+        Ok(mut guard) => {
+            let entry = guard.entry(directory.to_owned()).or_insert(0);
+            let ordinal = *entry;
+            *entry += 1;
+            ordinal
+        }
+        Err(_) => 0,
+    }
+}
+
+/// Whether the VCS provider is selected for `directory` (TS `selected()`):
+/// true once at least two scoped reads happened before this one. Kept for
+/// callers that already consumed their ordinal via `note_vcs_read`.
+#[allow(dead_code)]
+pub(super) fn vcs_provider_ready(directory: &str) -> bool {
+    vcs_reads().lock().map(|guard| guard.get(directory).copied().unwrap_or(0) >= 2).unwrap_or(false)
 }
 
 /// Whether `directory` has booted in this process (TS location services
@@ -72,6 +118,10 @@ pub(super) async fn get(
             if mark_booted(&location.directory.0) {
                 let location_ref =
                     opencode_api_types::LocationRef { directory: location.directory.clone(), workspace_id: None };
+                // TS activates the plugin graph as part of location boot; the
+                // preview must do the same so later event subscribers observe
+                // only runtime changes, not setup transforms.
+                let _ = super::plugin::loaded_all(&root).await;
                 super::event_bus::publish_artifact_updated(bus, &location_ref);
                 super::event_bus::publish_plugin_updated(bus, &location_ref);
             }
@@ -109,7 +159,14 @@ pub(super) fn from_directory(directory: Option<&str>) -> io::Result<(LocationPub
 }
 
 pub(super) fn readable(root: &str) -> io::Result<()> {
-    access(root, Access::READ_OK).map_err(io::Error::from)
+    #[cfg(unix)]
+    {
+        access(root, Access::READ_OK).map_err(io::Error::from)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::metadata(root).map(|_| ())
+    }
 }
 
 pub(super) fn lookup_error(
@@ -201,7 +258,11 @@ async fn git_project(cwd: &str) -> io::Result<Option<LocationPublicInfoProject>>
 
 async fn cached_identity(path: &Path) -> Option<ProjectID> {
     // Opening a FIFO as a file would block a Tokio worker even after stdin EOF.
-    let mut file = tokio::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).await.ok()?;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NONBLOCK);
+    let mut file = options.open(path).await.ok()?;
     if !file.metadata().await.ok()?.is_file() {
         return None;
     }

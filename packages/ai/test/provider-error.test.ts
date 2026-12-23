@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test"
-import { AIError, HttpContext, isContextOverflow, isRetryable, ProviderID, withContext } from "../src/schema/index.js"
+import {
+  AIError,
+  HttpContext,
+  isContextOverflow,
+  isMediaLimit,
+  isPayloadTooLarge,
+  isRetryable,
+  ProviderID,
+  withContext,
+} from "../src/schema/index.js"
 import { classifyProviderFailure, isContextOverflowMessage, providerErrorMessage } from "../src/provider-error.js"
 
 describe("provider error classification", () => {
@@ -953,6 +962,10 @@ describe("AIError reason", () => {
     )
     expect(everyReason.filter(isContextOverflow)).toEqual([everyReason[0]])
     expect([isRetryable(new Error("retry")), isContextOverflow("context-overflow")]).toEqual([false, false])
+    expect(everyReason.filter(isPayloadTooLarge)).toEqual([everyReason[1]])
+    expect(isPayloadTooLarge("payload-too-large")).toBe(false)
+    expect(everyReason.filter(isMediaLimit)).toEqual([everyReason[2]])
+    expect(isMediaLimit("media-limit")).toBe(false)
   })
 
   test("status", () => {

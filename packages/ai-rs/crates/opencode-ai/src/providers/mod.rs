@@ -385,6 +385,8 @@ pub mod digitalocean;
 pub mod elevenlabs;
 #[cfg(feature = "fireworks")]
 pub mod fireworks;
+#[cfg(feature = "gitlab")]
+pub mod gitlab;
 #[cfg(feature = "google")]
 pub mod google;
 #[cfg(feature = "google-vertex")]
@@ -407,6 +409,8 @@ pub mod openai_compatible;
 pub mod opencode;
 #[cfg(feature = "openrouter")]
 pub mod openrouter;
+#[cfg(feature = "sap-ai")]
+pub mod sap_ai;
 #[cfg(feature = "togetherai")]
 pub mod togetherai;
 #[cfg(feature = "typesafe-ai")]
@@ -417,6 +421,8 @@ pub mod venice;
 pub mod vercel_ai_gateway;
 #[cfg(feature = "volcengine")]
 pub mod volcengine;
+#[cfg(feature = "watsonx")]
+pub mod watsonx;
 #[cfg(feature = "xai")]
 pub mod xai;
 #[cfg(feature = "zai")]
@@ -462,6 +468,8 @@ pub use digitalocean::DigitalOcean;
 pub use elevenlabs::ElevenLabs;
 #[cfg(feature = "fireworks")]
 pub use fireworks::Fireworks;
+#[cfg(feature = "gitlab")]
+pub use gitlab::Gitlab;
 #[cfg(feature = "google")]
 pub use google::Google;
 #[cfg(feature = "google-vertex")]
@@ -484,6 +492,8 @@ pub use openai_compatible::OpenAiCompatible;
 pub use opencode::OpenCode;
 #[cfg(feature = "openrouter")]
 pub use openrouter::OpenRouter;
+#[cfg(feature = "sap-ai")]
+pub use sap_ai::SapAi;
 #[cfg(feature = "togetherai")]
 pub use togetherai::TogetherAi;
 #[cfg(feature = "typesafe-ai")]
@@ -494,6 +504,8 @@ pub use venice::Venice;
 pub use vercel_ai_gateway::VercelAiGateway;
 #[cfg(feature = "volcengine")]
 pub use volcengine::Volcengine;
+#[cfg(feature = "watsonx")]
+pub use watsonx::Watsonx;
 #[cfg(feature = "xai")]
 pub use xai::Xai;
 #[cfg(feature = "zai")]

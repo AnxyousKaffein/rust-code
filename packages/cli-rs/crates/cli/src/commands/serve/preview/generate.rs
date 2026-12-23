@@ -16,7 +16,16 @@ use super::json;
 use super::session_store::Store;
 
 fn ai_client() -> opencode_ai::Client {
-    opencode_ai::Client::default_http()
+    // Own connection pool per call site: the process-wide client behind
+    // `Client::default_http()` binds its pool to the runtime that first
+    // used it, which stalls when the same handles cross between the
+    // main runtime (HTTP routes) and plugin `run_deep` runtimes.
+    opencode_ai::Client::builder()
+        .transport(std::sync::Arc::new(opencode_ai::ReqwestTransport::new(
+            opencode_ai::ReqwestTransport::fresh_client(),
+        )))
+        .build()
+        .unwrap_or_else(|_| opencode_ai::Client::default_http())
 }
 
 fn load_config() -> serde_json::Value {
@@ -24,6 +33,24 @@ fn load_config() -> serde_json::Value {
         Ok(text) if !text.trim().is_empty() => serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({})),
         _ => serde_json::json!({}),
     }
+}
+
+/// Effective package for a model ref: the model's own `package` wins
+/// over its provider's (TS `RuntimeInfo.package` resolution).
+fn effective_package(config: &serde_json::Value, reference: &ModelRef) -> String {
+    config
+        .get("providers")
+        .and_then(|providers| providers.get(reference.provider_id.as_str()))
+        .and_then(|provider| {
+            provider
+                .get("models")
+                .and_then(|models| models.get(reference.id.as_str()))
+                .and_then(|model| model.get("package"))
+                .and_then(serde_json::Value::as_str)
+                .map(ToOwned::to_owned)
+                .or_else(|| provider.get("package").and_then(serde_json::Value::as_str).map(ToOwned::to_owned))
+        })
+        .unwrap_or_default()
 }
 
 fn provider_error_reply(reference: &ModelRef, message: String) -> error::Result<(StatusCode, Bytes)> {
@@ -95,6 +122,40 @@ async fn missing_reply(
     let found = models
         .iter()
         .find(|model| model.provider_id.as_str() == reference.provider_id.as_str() && model.id == reference.id);
+    // TS `loadMedia` resolves in `models.available([kind])`: a media
+    // model enters only when its provider is available through a real
+    // integration connection backed by a stored credential (activation,
+    // a literal `settings.apiKey`, and config env names alone do not
+    // count — all probe-verified 404 in TS). Fall back to the effective
+    // config only under that rule, for an exact provider/id/type match.
+    let config_found = if found.is_none() {
+        let config = load_config();
+        let provider = config.get("providers").and_then(|providers| providers.get(reference.provider_id.as_str()));
+        let type_matches = provider
+            .and_then(|provider| provider.get("models"))
+            .and_then(|models| models.get(reference.id.as_str()))
+            .and_then(|model| model.get("type"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|kind| kind == capability);
+        let integration_id = provider
+            .and_then(|provider| provider.get("integrationID"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(reference.provider_id.as_str())
+            .to_owned();
+        let has_credential = store
+            .credential_all()
+            .await
+            .map(|entries| {
+                entries.iter().any(|entry| entry.integration_id.as_str() == integration_id.as_str() && entry.active)
+            })
+            .unwrap_or(false);
+        type_matches && has_credential
+    } else {
+        false
+    };
+    if config_found {
+        return Ok(None);
+    }
     match found {
         Some(model) => {
             let other = model.r#type.as_deref().unwrap_or("chat");
@@ -147,19 +208,32 @@ pub(super) async fn image(body: Incoming, store: &Store, root: &str) -> error::R
         Ok(value) => value,
         Err(reason) => return payload_error(reason).await,
     };
+    match image_typed(&value, store, root).await? {
+        Ok(data) => json(StatusCode::OK, serde_json::json!({ "data": data })),
+        Err(reply) => Ok(reply),
+    }
+}
+
+/// Typed image core shared by the HTTP route and the plugin host
+/// (`experimental.generate.image`). Failures keep their HTTP reply.
+async fn image_typed(
+    value: &serde_json::Value,
+    store: &Store,
+    root: &str,
+) -> error::Result<Result<serde_json::Value, (StatusCode, Bytes)>> {
     let Some(reference) = value.get("model").and_then(model_ref_of) else {
-        return payload_error("Missing required field: model".into()).await;
+        return payload_error("Missing required field: model".into()).await.map(Result::Err);
     };
     if value.get("prompt").and_then(serde_json::Value::as_str).is_none() {
-        return payload_error("Missing required field: prompt".into()).await;
+        return payload_error("Missing required field: prompt".into()).await.map(Result::Err);
     }
     match missing_reply(&reference, "image", store, root).await? {
-        Some(reply) => Ok(reply),
+        Some(reply) => Ok(Result::Err(reply)),
         None => {
             let config = load_config();
             let provider = match super::runner::provider_for(&reference, &config) {
                 Ok(provider) => provider,
-                Err(message) => return provider_error_reply(&reference, message),
+                Err(message) => return provider_error_reply(&reference, message).map(Result::Err),
             };
             let model = provider.image(reference.id.clone());
             let client = ai_client();
@@ -198,7 +272,7 @@ pub(super) async fn image(body: Incoming, store: &Store, root: &str) -> error::R
                         match client.base64(asset).await {
                             Ok(data) => images
                                 .push(serde_json::json!({ "type": "image", "data": data, "mime": asset.media_type })),
-                            Err(error) => return provider_error_reply(&reference, error.to_string()),
+                            Err(error) => return provider_error_reply(&reference, error.to_string()).map(Result::Err),
                         }
                     }
                     let mut data = serde_json::json!({ "images": images });
@@ -214,12 +288,34 @@ pub(super) async fn image(body: Incoming, store: &Store, root: &str) -> error::R
                     if let Some(native) = &response.native {
                         data["native"] = serde_json::to_value(native).unwrap_or(serde_json::Value::Null);
                     }
-                    json(StatusCode::OK, serde_json::json!({ "data": data }))
+                    Ok(Result::Ok(data))
                 }
-                Err(error) => provider_error_reply(&reference, error.to_string()),
+                Err(error) => provider_error_reply(&reference, error.to_string()).map(Result::Err),
             }
         }
     }
+}
+
+/// Image core for the plugin host (`experimental.generate.image`):
+/// the result `data`, or the failure message carried by the reply.
+pub(super) async fn image_for_host(
+    value: serde_json::Value,
+    store: &Store,
+    root: &str,
+) -> Result<serde_json::Value, String> {
+    match image_typed(&value, store, root).await {
+        Ok(Ok(data)) => Ok(data),
+        Ok(Err((_, body))) => Err(reply_message(&body)),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Extracts the `message` field from an HTTP error reply body.
+fn reply_message(body: &[u8]) -> String {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| value.get("message").and_then(serde_json::Value::as_str).map(ToOwned::to_owned))
+        .unwrap_or_else(|| String::from_utf8_lossy(body).trim().to_owned())
 }
 
 /// `POST /api/experimental/generate/transcription`
@@ -228,21 +324,33 @@ pub(super) async fn transcription(body: Incoming, store: &Store, root: &str) -> 
         Ok(value) => value,
         Err(reason) => return payload_error(reason).await,
     };
+    match transcription_typed(&value, store, root).await? {
+        Ok(data) => json(StatusCode::OK, serde_json::json!({ "data": data })),
+        Err(reply) => Ok(reply),
+    }
+}
+
+/// Typed transcription core shared by the HTTP route and the plugin host
+/// (`experimental.generate.transcription`).
+async fn transcription_typed(
+    value: &serde_json::Value,
+    store: &Store,
+    root: &str,
+) -> error::Result<Result<serde_json::Value, (StatusCode, Bytes)>> {
     let Some(reference) = value.get("model").and_then(model_ref_of) else {
-        return payload_error("Missing required field: model".into()).await;
+        return payload_error("Missing required field: model".into()).await.map(Result::Err);
     };
     if value.get("audio").is_none() {
-        return payload_error("Missing required field: audio".into()).await;
+        return payload_error("Missing required field: audio".into()).await.map(Result::Err);
     }
     match missing_reply(&reference, "transcription", store, root).await? {
-        Some(reply) => Ok(reply),
+        Some(reply) => Ok(Result::Err(reply)),
         None => {
             let config = load_config();
-            let provider = match super::runner::provider_for(&reference, &config) {
-                Ok(provider) => provider,
-                Err(message) => return provider_error_reply(&reference, message),
+            let model = match super::runner::transcription_model_for(&reference, &config) {
+                Ok(model) => model,
+                Err(message) => return provider_error_reply(&reference, message).map(Result::Err),
             };
-            let model = provider.transcription(reference.id.clone());
             let client = ai_client();
             let audio = value.get("audio").cloned().unwrap_or(serde_json::Value::Null);
             let data_b64 = audio.get("data").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
@@ -274,11 +382,24 @@ pub(super) async fn transcription(body: Incoming, store: &Store, root: &str) -> 
                     if let Some(native) = &response.native {
                         data["native"] = serde_json::to_value(native).unwrap_or(serde_json::Value::Null);
                     }
-                    json(StatusCode::OK, serde_json::json!({ "data": data }))
+                    Ok(Result::Ok(data))
                 }
-                Err(error) => provider_error_reply(&reference, error.to_string()),
+                Err(error) => provider_error_reply(&reference, error.to_string()).map(Result::Err),
             }
         }
+    }
+}
+
+/// Transcription core for the plugin host (`experimental.generate.transcription`).
+pub(super) async fn transcription_for_host(
+    value: serde_json::Value,
+    store: &Store,
+    root: &str,
+) -> Result<serde_json::Value, String> {
+    match transcription_typed(&value, store, root).await {
+        Ok(Ok(data)) => Ok(data),
+        Ok(Err((_, body))) => Err(reply_message(&body)),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -315,11 +436,7 @@ fn video_job_id() -> String {
 }
 
 async fn poll_video(job_id: String, remote_id: String, reference: ModelRef, config: serde_json::Value, store: Store) {
-    let provider = match super::runner::provider_for(&reference, &config) {
-        Ok(provider) => provider,
-        Err(_) => return,
-    };
-    let model = match provider.video_with(reference.id.clone(), opencode_ai::provider::ModelDefinition::default()) {
+    let model = match super::runner::video_model_for(&reference, &config) {
         Ok(model) => model,
         Err(_) => return,
     };
@@ -468,15 +585,28 @@ pub(super) async fn video_create(body: Incoming, store: &Store, root: &str) -> e
         Some(reply) => Ok(reply),
         None => {
             let config = load_config();
-            let provider = match super::runner::provider_for(&reference, &config) {
-                Ok(provider) => provider,
+            // TS `importPackage`: `@ai-sdk/bytedance` exports no
+            // `model(modelID, settings)` (it exposes `createByteDance`),
+            // so construction fails with this exact 400.
+            if effective_package(&config, &reference) == "aisdk:@ai-sdk/bytedance" {
+                return json(
+                    StatusCode::BAD_REQUEST,
+                    InvalidRequestError {
+                        tag: InvalidRequestError::TAG.into(),
+                        message: format!(
+                            "Cannot initialize {}/{}: Provider package @ai-sdk/bytedance does not export model(modelID, settings)",
+                            reference.provider_id.as_str(),
+                            reference.id
+                        ),
+                        kind: None,
+                        field: Some("model".into()),
+                    },
+                );
+            }
+            let model = match super::runner::video_model_for(&reference, &config) {
+                Ok(model) => model,
                 Err(message) => return provider_error_reply(&reference, message),
             };
-            let model =
-                match provider.video_with(reference.id.clone(), opencode_ai::provider::ModelDefinition::default()) {
-                    Ok(model) => model,
-                    Err(error) => return provider_error_reply(&reference, error.to_string()),
-                };
             let client = ai_client();
             let mut request = opencode_ai::media::video::VideoRequest::new(
                 model,
@@ -600,23 +730,38 @@ fn valid_video_id(id: &str) -> bool {
         && tail.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
+/// Decision request fields shared by the HTTP route and the plugin host.
+#[derive(Deserialize)]
+struct RawDecisions {
+    model: ModelRef,
+    #[serde(default)]
+    #[allow(dead_code)]
+    input: Vec<serde_json::Value>,
+    questions: Vec<serde_json::Value>,
+}
+
 /// `POST /api/experimental/generate/decisions`
 pub(super) async fn decisions(body: Incoming, store: &Store, root: &str) -> error::Result<(StatusCode, Bytes)> {
-    #[derive(Deserialize)]
-    struct Raw {
-        model: ModelRef,
-        #[serde(default)]
-        #[allow(dead_code)]
-        input: Vec<serde_json::Value>,
-        questions: Vec<serde_json::Value>,
-    }
     let value = match decode_json(body).await {
         Ok(value) => value,
         Err(reason) => return payload_error(reason).await,
     };
-    let raw: Raw = match serde_json::from_value(value) {
+    match decisions_typed(&value, store, root).await? {
+        Ok(data) => json(StatusCode::OK, serde_json::json!({ "data": data })),
+        Err(reply) => Ok(reply),
+    }
+}
+
+/// Typed decisions core shared by the HTTP route and the plugin host
+/// (`experimental.generate.decisions`).
+async fn decisions_typed(
+    value: &serde_json::Value,
+    store: &Store,
+    root: &str,
+) -> error::Result<Result<serde_json::Value, (StatusCode, Bytes)>> {
+    let raw: RawDecisions = match serde_json::from_value(value.clone()) {
         Ok(raw) => raw,
-        Err(reason) => return payload_error(reason.to_string()).await,
+        Err(reason) => return payload_error(reason.to_string()).await.map(Result::Err),
     };
     let mut names = std::collections::HashSet::new();
     for question in &raw.questions {
@@ -631,18 +776,50 @@ pub(super) async fn decisions(body: Incoming, store: &Store, root: &str) -> erro
                     kind: None,
                     field: Some("questions".into()),
                 },
-            );
+            )
+            .map(Result::Err);
         }
     }
     match missing_reply(&raw.model, "decision", store, root).await? {
-        Some(reply) => Ok(reply),
+        Some(reply) => Ok(Result::Err(reply)),
         None => {
             let config = load_config();
-            let provider = match super::runner::provider_for(&raw.model, &config) {
-                Ok(provider) => provider,
-                Err(message) => return provider_error_reply(&raw.model, message),
+            // TS `importPackage`: the `@ai-sdk/typesafe-ai` package exports
+            // no `model(modelID, settings)`, so construction fails with
+            // this exact 400 (the native decisions entrypoint works).
+            let effective_package = config
+                .get("providers")
+                .and_then(|providers| providers.get(raw.model.provider_id.as_str()))
+                .and_then(|provider| {
+                    provider
+                        .get("models")
+                        .and_then(|models| models.get(raw.model.id.as_str()))
+                        .and_then(|model| model.get("package"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .or_else(|| provider.get("package").and_then(serde_json::Value::as_str).map(ToOwned::to_owned))
+                })
+                .unwrap_or_default();
+            if effective_package == "aisdk:@ai-sdk/typesafe-ai" {
+                return json(
+                    StatusCode::BAD_REQUEST,
+                    InvalidRequestError {
+                        tag: InvalidRequestError::TAG.into(),
+                        message: format!(
+                            "Cannot initialize {}/{}: Provider package @ai-sdk/typesafe-ai does not export model(modelID, settings)",
+                            raw.model.provider_id.as_str(),
+                            raw.model.id.as_str()
+                        ),
+                        kind: None,
+                        field: Some("model".into()),
+                    },
+                )
+                .map(Result::Err);
+            }
+            let model = match super::runner::decision_model_for(&raw.model, &config) {
+                Ok(model) => model,
+                Err(message) => return provider_error_reply(&raw.model, message).map(Result::Err),
             };
-            let model = provider.decision(raw.model.id.clone());
             let client = ai_client();
             let mut parts: Vec<opencode_ai::media::decision::DecisionPart> = Vec::new();
             for part in &raw.input {
@@ -831,10 +1008,23 @@ pub(super) async fn decisions(body: Incoming, store: &Store, root: &str) -> erro
                     if let Some(native) = &response.native {
                         data["native"] = serde_json::to_value(native).unwrap_or(serde_json::Value::Null);
                     }
-                    json(StatusCode::OK, serde_json::json!({ "data": data }))
+                    Ok(Result::Ok(data))
                 }
-                Err(error) => provider_error_reply(&raw.model, error.to_string()),
+                Err(error) => provider_error_reply(&raw.model, error.to_string()).map(Result::Err),
             }
         }
+    }
+}
+
+/// Decisions core for the plugin host (`experimental.generate.decisions`).
+pub(super) async fn decisions_for_host(
+    value: serde_json::Value,
+    store: &Store,
+    root: &str,
+) -> Result<serde_json::Value, String> {
+    match decisions_typed(&value, store, root).await {
+        Ok(Ok(data)) => Ok(data),
+        Ok(Err((_, body))) => Err(reply_message(&body)),
+        Err(error) => Err(error.to_string()),
     }
 }

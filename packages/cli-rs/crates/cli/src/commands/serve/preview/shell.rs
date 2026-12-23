@@ -90,16 +90,52 @@ fn not_found(id: &str) -> error::Result<(StatusCode, Bytes)> {
     )
 }
 
+/// Fire the plugins' `shell` `create.before` hooks (TS
+/// `hooks.trigger("shell", "create.before", invocation)`): each loaded
+/// plugin subscribed via `ctx.shell.hook` may mutate
+/// `command`/`cwd`/`timeout`/`shell`/`env` in order. Returns the mutated
+/// invocation. Plugins for the location root of `cwd`'s session are
+/// resolved by the caller through `root`; here we need the root.
+pub(super) async fn fire_create_before(root: &str, invocation: &mut serde_json::Value) -> Result<(), String> {
+    for plugin in super::plugin::loaded_locals(root).await {
+        if plugin.shell_hooks.iter().any(|h| h == "create.before") {
+            *invocation = plugin.call_shell_hook("create.before", invocation.clone()).await?;
+        }
+    }
+    Ok(())
+}
+
 /// Spawn helper shared by the HTTP registry and the preview `shell` tool:
 /// creates the capture file, spawns, registers, publishes `shell.created`,
 /// and watches to settlement. Returns the running info.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn spawn_registered(
+    root: &str,
     command: &str,
     cwd: &str,
     timeout_ms: i64,
     metadata: indexmap::IndexMap<String, serde_json::Value>,
     bus: &EventBus,
 ) -> Result<ShellInfo, String> {
+    // TS `Shell.create`: build the invocation, fire `create.before` hooks,
+    // then spawn with the mutated command/cwd/shell/env/timeout.
+    let mut invocation = serde_json::json!({
+        "command": command,
+        "cwd": cwd,
+        "timeout": timeout_ms,
+        "shell": shell_binary(),
+        "env": super::runner::active_env_pub(),
+    });
+    fire_create_before(root, &mut invocation).await?;
+    let command = invocation.get("command").and_then(serde_json::Value::as_str).unwrap_or(command).to_owned();
+    let cwd = invocation.get("cwd").and_then(serde_json::Value::as_str).unwrap_or(cwd).to_owned();
+    let timeout_ms = invocation.get("timeout").and_then(serde_json::Value::as_i64).unwrap_or(timeout_ms);
+    let shell_name = invocation.get("shell").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+    let env_map: std::collections::HashMap<String, String> = invocation
+        .get("env")
+        .and_then(|v| v.as_object())
+        .map(|obj| obj.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned()))).collect())
+        .unwrap_or_default();
     let id = new_id();
     let tmp = opencode_local::paths::temp().join("opencode").join("shell");
     tokio::fs::create_dir_all(&tmp)
@@ -110,12 +146,12 @@ pub(super) async fn spawn_registered(
     let capture =
         std::fs::File::create(&file).map_err(|error| format!("Failed to create shell capture file: {error}"))?;
     let capture_err = capture.try_clone().map_err(|error| format!("Failed to clone shell capture file: {error}"))?;
-    let mut cmd = shell_command();
-    for (key, value) in super::runner::active_env_pub().iter() {
+    let mut cmd = shell_command_with(&shell_name);
+    for (key, value) in &env_map {
         cmd.env(key, value);
     }
-    cmd.current_dir(cwd)
-        .arg(command)
+    cmd.current_dir(&cwd)
+        .arg(&command)
         .stdout(std::process::Stdio::from(capture))
         .stderr(std::process::Stdio::from(capture_err));
     let child = cmd.spawn().map_err(|error| format!("Failed to start shell command: {error}"))?;
@@ -123,9 +159,9 @@ pub(super) async fn spawn_registered(
     let info = ShellInfo {
         id: ShellID(id.clone()),
         status: SessionMessageShellStatus::Running,
-        command: command.to_owned(),
-        cwd: cwd.to_owned(),
-        shell: shell_binary(),
+        command: command.clone(),
+        cwd: cwd.clone(),
+        shell: if shell_name.is_empty() { shell_binary() } else { shell_name },
         file: file.to_string_lossy().into_owned(),
         pid,
         exit: None,
@@ -246,6 +282,25 @@ pub(super) async fn create(
     super::event_bus::publish_shell_created(bus, &info);
     tokio::spawn(watch_run(run, input.timeout.unwrap_or(0), bus.clone()));
     json(StatusCode::OK, ShellCreateOutput { location: location_ref, data: info })
+}
+
+/// Spawn the resolved shell binary with its `-c`/`/C` flag (TS
+/// `ShellSelect.args`): an empty or panel-default shell keeps the
+/// platform default; an explicit shell (e.g. `bash`) is used verbatim.
+fn shell_command_with(binary: &str) -> tokio::process::Command {
+    let binary = if binary.is_empty() { shell_binary() } else { binary.to_owned() };
+    #[cfg(unix)]
+    {
+        let mut cmd = tokio::process::Command::new(&binary);
+        cmd.arg("-c");
+        cmd
+    }
+    #[cfg(not(unix))]
+    {
+        let mut cmd = tokio::process::Command::new(&binary);
+        cmd.arg("/C");
+        cmd
+    }
 }
 
 fn shell_command() -> tokio::process::Command {

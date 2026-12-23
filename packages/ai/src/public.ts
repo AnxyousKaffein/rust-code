@@ -72,6 +72,8 @@ export {
   AIError,
   isRetryable,
   isContextOverflow,
+  isPayloadTooLarge,
+  isMediaLimit,
 } from "./schema/index.js"
 export type {
   BaseRequest,

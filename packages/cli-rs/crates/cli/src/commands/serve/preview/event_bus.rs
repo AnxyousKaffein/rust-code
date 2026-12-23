@@ -177,7 +177,193 @@ pub(super) fn publish_inbox_delivered(bus: &EventBus, session_id: &str, inbox_id
     }
 }
 
-/// `session.inbox.enqueued` for a compaction item (`Session.compact` admission).
+/// `session.synthetic` (TS `SessionEvent.Synthetic`): the runner-injected
+/// notice (REPL reset after compaction / `execute`).
+pub(super) fn publish_synthetic(
+    bus: &EventBus,
+    session_id: &str,
+    text: &str,
+    description: Option<&str>,
+    message: Option<&opencode_api_types::SessionMessageInfo>,
+) {
+    let metadata = message.and_then(|message| message.metadata().cloned());
+    let payload = opencode_api_types::SessionSynthetic {
+        id: bookkeeping_id(),
+        created: opencode_util::time::now_ms() as f64,
+        metadata: None,
+        r#type: Default::default(),
+        durable: bookkeeping_created(session_id),
+        location: None,
+        data: opencode_api_types::SessionSyntheticData {
+            session_id: SessionID::from(session_id),
+            text: text.to_owned(),
+            description: description.map(ToOwned::to_owned),
+            metadata,
+        },
+    };
+    if let Ok(text) = serde_json::to_string(&payload) {
+        bus.publish(text);
+    }
+}
+
+/// `session.compaction.started` (manual delivery opens the compaction
+/// message; the runner publishes it when consuming the control).
+pub(super) fn publish_compaction_started(bus: &EventBus, session_id: &str, input_id: Option<&str>) {
+    publish_compaction_started_reason(
+        bus,
+        session_id,
+        input_id,
+        opencode_api_types::SessionMessageCompactionRunningReason::Manual,
+    );
+}
+
+pub(super) fn publish_compaction_started_reason(
+    bus: &EventBus,
+    session_id: &str,
+    input_id: Option<&str>,
+    reason: opencode_api_types::SessionMessageCompactionRunningReason,
+) {
+    let payload = opencode_api_types::SessionCompactionStarted {
+        id: bookkeeping_id(),
+        created: opencode_util::time::now_ms() as f64,
+        metadata: None,
+        r#type: Default::default(),
+        durable: bookkeeping_created(session_id),
+        location: None,
+        data: opencode_api_types::SessionCompactionStartedData {
+            session_id: SessionID::from(session_id),
+            reason,
+            input_id: input_id.map(SessionMessageID::from),
+        },
+    };
+    if let Ok(text) = serde_json::to_string(&payload) {
+        bus.publish(text);
+    }
+}
+
+/// `session.compaction.ended` (summary persisted).
+pub(super) fn publish_compaction_ended(
+    bus: &EventBus,
+    session_id: &str,
+    summary: &str,
+    model: Option<opencode_api_types::ModelRef>,
+    tokens: Option<opencode_api_types::TokenUsageInfo>,
+) {
+    publish_compaction_ended_reason(
+        bus,
+        session_id,
+        summary,
+        model,
+        tokens,
+        opencode_api_types::SessionMessageCompactionRunningReason::Manual,
+    );
+}
+
+pub(super) fn publish_compaction_ended_reason(
+    bus: &EventBus,
+    session_id: &str,
+    summary: &str,
+    model: Option<opencode_api_types::ModelRef>,
+    tokens: Option<opencode_api_types::TokenUsageInfo>,
+    reason: opencode_api_types::SessionMessageCompactionRunningReason,
+) {
+    publish_compaction_ended_reason_keep(bus, session_id, summary, model, tokens, reason, None);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn publish_compaction_ended_reason_keep(
+    bus: &EventBus,
+    session_id: &str,
+    summary: &str,
+    model: Option<opencode_api_types::ModelRef>,
+    tokens: Option<opencode_api_types::TokenUsageInfo>,
+    reason: opencode_api_types::SessionMessageCompactionRunningReason,
+    keep_id: Option<&str>,
+) {
+    publish_compaction_ended_reason_native(bus, session_id, summary, model, tokens, reason, keep_id, None);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn publish_compaction_ended_reason_native(
+    bus: &EventBus,
+    session_id: &str,
+    summary: &str,
+    model: Option<opencode_api_types::ModelRef>,
+    tokens: Option<opencode_api_types::TokenUsageInfo>,
+    reason: opencode_api_types::SessionMessageCompactionRunningReason,
+    keep_id: Option<&str>,
+    native: Option<opencode_api_types::SessionMessageNative>,
+) {
+    let metadata = keep_id.map(|keep_id| {
+        indexmap::IndexMap::from([("keepID".to_owned(), serde_json::Value::String(keep_id.to_owned()))])
+    });
+    let payload = opencode_api_types::SessionCompactionEnded {
+        id: bookkeeping_id(),
+        created: opencode_util::time::now_ms() as f64,
+        metadata,
+        r#type: Default::default(),
+        durable: bookkeeping_created(session_id),
+        location: None,
+        data: opencode_api_types::SessionCompactionEndedData {
+            session_id: SessionID::from(session_id),
+            reason,
+            model,
+            credential_id: None,
+            native,
+            text: summary.to_owned(),
+            cost: None,
+            tokens,
+        },
+    };
+    if let Ok(text) = serde_json::to_string(&payload) {
+        bus.publish(text);
+    }
+}
+
+/// `session.compaction.failed`.
+pub(super) fn publish_compaction_failed(
+    bus: &EventBus,
+    session_id: &str,
+    input_id: Option<&str>,
+    error: opencode_api_types::SessionStructuredError,
+) {
+    publish_compaction_failed_reason(
+        bus,
+        session_id,
+        input_id,
+        error,
+        opencode_api_types::SessionMessageCompactionRunningReason::Manual,
+    );
+}
+
+pub(super) fn publish_compaction_failed_reason(
+    bus: &EventBus,
+    session_id: &str,
+    input_id: Option<&str>,
+    error: opencode_api_types::SessionStructuredError,
+    reason: opencode_api_types::SessionMessageCompactionRunningReason,
+) {
+    let payload = opencode_api_types::SessionCompactionFailed {
+        id: bookkeeping_id(),
+        created: opencode_util::time::now_ms() as f64,
+        metadata: None,
+        r#type: Default::default(),
+        durable: bookkeeping_created(session_id),
+        location: None,
+        data: opencode_api_types::SessionCompactionFailedData {
+            session_id: SessionID::from(session_id),
+            reason,
+            error,
+            input_id: input_id.map(SessionMessageID::from),
+            cost: None,
+            tokens: None,
+        },
+    };
+    if let Ok(text) = serde_json::to_string(&payload) {
+        bus.publish(text);
+    }
+}
+
 pub(super) fn publish_compaction_enqueued(
     bus: &EventBus,
     session_id: &str,
@@ -309,6 +495,70 @@ pub(super) fn publish_credential_switched(bus: &EventBus, integration_id: &str, 
             integration_id: integration_id.into(),
             credential_id: credential_id.map(Into::into),
         },
+    };
+    if let Ok(text) = serde_json::to_string(&payload) {
+        bus.publish(text);
+    }
+}
+
+/// `integration.updated`: the integration catalog or a connection status
+/// changed (TS `Integration.Event.Updated`, empty data).
+pub(super) fn publish_integration_updated(bus: &EventBus) {
+    let payload = opencode_api_types::IntegrationUpdated {
+        id: bookkeeping_id(),
+        created: opencode_util::time::now_ms() as f64,
+        metadata: None,
+        r#type: opencode_api_types::tag::IntegrationUpdated,
+        location: None,
+        data: opencode_api_types::de::NotNull(serde_json::json!({})),
+    };
+    if let Ok(text) = serde_json::to_string(&payload) {
+        bus.publish(text);
+    }
+}
+
+/// `skill.updated`: the effective skill catalog changed.
+pub(super) fn publish_skill_updated(bus: &EventBus, root: &str) {
+    let location = Some(opencode_api_types::LocationRef { directory: root.into(), workspace_id: None });
+    let payload = opencode_api_types::SkillUpdated {
+        id: bookkeeping_id(),
+        created: opencode_util::time::now_ms() as f64,
+        metadata: None,
+        r#type: opencode_api_types::tag::SkillUpdated,
+        location,
+        data: opencode_api_types::de::NotNull(serde_json::json!({})),
+    };
+    if let Ok(text) = serde_json::to_string(&payload) {
+        bus.publish(text);
+    }
+}
+
+/// `reference.updated`: the effective reference catalog changed.
+pub(super) fn publish_reference_updated(bus: &EventBus, root: &str) {
+    let location = Some(opencode_api_types::LocationRef { directory: root.into(), workspace_id: None });
+    let payload = opencode_api_types::ReferenceUpdated {
+        id: bookkeeping_id(),
+        created: opencode_util::time::now_ms() as f64,
+        metadata: None,
+        r#type: opencode_api_types::tag::ReferenceUpdated,
+        location,
+        data: opencode_api_types::de::NotNull(serde_json::json!({})),
+    };
+    if let Ok(text) = serde_json::to_string(&payload) {
+        bus.publish(text);
+    }
+}
+
+/// `command.updated`: the effective command catalog changed.
+pub(super) fn publish_command_updated(bus: &EventBus, root: &str) {
+    let location = Some(opencode_api_types::LocationRef { directory: root.into(), workspace_id: None });
+    let payload = opencode_api_types::CommandUpdated {
+        id: bookkeeping_id(),
+        created: opencode_util::time::now_ms() as f64,
+        metadata: None,
+        r#type: opencode_api_types::tag::CommandUpdated,
+        location,
+        data: opencode_api_types::de::NotNull(serde_json::json!({})),
     };
     if let Ok(text) = serde_json::to_string(&payload) {
         bus.publish(text);

@@ -598,4 +598,4 @@ export {
 } from "./promise-schema.js"
 // Schema values a Promise caller has no use for without Effect's `Schema` module are exported as types only.
 export type * from "./public.js"
-export { isContextOverflow, isRetryable, ReasoningEfforts, Secret } from "./public.js"
+export { isContextOverflow, isMediaLimit, isPayloadTooLarge, isRetryable, ReasoningEfforts, Secret } from "./public.js"

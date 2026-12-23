@@ -75,6 +75,7 @@ async fn authorize_code_creation(
             effect: PermissionEffect::Allow,
         })
         .collect();
+    let statements = super::permission::statements_for(root).await;
     let mut actions: Vec<String> = vec!["execute".into()];
     for path in &scanned {
         if !actions.iter().any(|action| action == path) {
@@ -92,14 +93,35 @@ async fn authorize_code_creation(
                 resources.push(rule.resource.clone());
             }
         }
-        match super::permission::evaluate_for_automation(&base, &saved, action, &resources) {
+        // TS `AutomationCode.authorize` runs under `Permission.Unattended = []`:
+        // a configured or `tool.use` deny fails fast (policy message when
+        // ManagedPolicy denies), and a forced policy ask or an unresolved ask
+        // becomes the exact unattended denial.
+        let evaluation = super::permission::evaluate_async(
+            &base,
+            &saved,
+            &statements,
+            &super::permission::EvaluateInput {
+                session_id: owner.id.0.clone(),
+                agent: Some(agent.to_owned()),
+                action: action.clone(),
+                resources: resources.clone(),
+                save: None,
+                metadata: None,
+                source: None,
+            },
+            None,
+            root,
+            Some(&[]),
+        )
+        .await;
+        match evaluation.effect {
             PermissionEffect::Deny => {
-                return Ok(Some(forbidden(format!("Permission denied: {action}"))?));
+                let message = evaluation.message.unwrap_or_else(|| format!("Permission denied: {action}"));
+                return Ok(Some(forbidden(message)?));
             }
             PermissionEffect::Ask => {
-                return Ok(Some(forbidden(format!(
-                    "Permission {action} needs approval, and nobody is present to give it"
-                ))?));
+                return Ok(Some(forbidden(super::permission::unattended_message(action))?));
             }
             PermissionEffect::Allow | PermissionEffect::Unknown(_) => {}
         }
@@ -307,20 +329,34 @@ pub(super) async fn create(body: Incoming, store: &Store, config: &Value) -> err
             );
         }
     };
+    match create_typed(&input, store, config).await? {
+        Ok(info) => json(StatusCode::OK, serde_json::json!({ "data": info })),
+        Err(reply) => Ok(reply),
+    }
+}
+
+/// Typed creation core shared by the HTTP route and the plugin host
+/// (`experimental.automation.create`). Non-creation failures already
+/// carry their HTTP reply; transport errors ride `error::Result`.
+async fn create_typed(
+    input: &CreateInput,
+    store: &Store,
+    config: &Value,
+) -> error::Result<Result<AutomationInfo, (StatusCode, Bytes)>> {
     if input.name.trim().is_empty() {
-        return invalid("Name must not be empty".into());
+        return invalid("Name must not be empty".into()).map(Result::Err);
     }
     if let Some(reason) = validate_trigger(&input.trigger) {
-        return invalid(reason);
+        return invalid(reason).map(Result::Err);
     }
     if let Some(reason) = validate_event_trigger(&input.trigger).await {
-        return invalid(reason);
+        return invalid(reason).map(Result::Err);
     }
     let session_id = input.sessionID.clone().flatten();
     let (directory, project_id) = match &session_id {
         Some(id) => match store.get(id).await? {
             Some(session) => (session.location.directory.0.clone(), session.project_id.0.clone()),
-            None => return missing_session(id),
+            None => return missing_session(id).map(Result::Err),
         },
         None => {
             let directory = input.directory.clone().flatten().unwrap_or_default();
@@ -329,10 +365,10 @@ pub(super) async fn create(body: Incoming, store: &Store, config: &Value) -> err
     };
     let action = match action_from_input(&input.action, session_id.as_deref()) {
         Ok(action) => action,
-        Err(reason) => return invalid(reason),
+        Err(reason) => return invalid(reason).map(Result::Err),
     };
     if let Some(reason) = validate_every_minimum(&input.trigger, &action) {
-        return invalid(reason);
+        return invalid(reason).map(Result::Err);
     }
     // Prompt actions targeting an explicit session must resolve it.
     if let AutomationAction::Prompt(prompt) = &action
@@ -340,7 +376,7 @@ pub(super) async fn create(body: Incoming, store: &Store, config: &Value) -> err
         && !target.session.0.is_empty()
         && store.get(&target.session.0).await?.is_none()
     {
-        return invalid(format!("Target session {} was not found", target.session.0));
+        return invalid(format!("Target session {} was not found", target.session.0)).map(Result::Err);
     }
     if let AutomationAction::Code(code_action) = &action {
         let owner = match &session_id {
@@ -348,7 +384,7 @@ pub(super) async fn create(body: Incoming, store: &Store, config: &Value) -> err
             None => None,
         };
         if let Some(reply) = authorize_code_creation(code_action, owner.as_ref(), config, store).await? {
-            return Ok(reply);
+            return Ok(Result::Err(reply));
         }
     }
     let now = opencode_util::time::now_ms() as f64;
@@ -384,7 +420,54 @@ pub(super) async fn create(body: Incoming, store: &Store, config: &Value) -> err
         time: BlobImageTime { created: now, updated: now },
     };
     store.automation_create(&info).await?;
-    json(StatusCode::OK, serde_json::json!({ "data": info }))
+    Ok(Result::Ok(info))
+}
+
+/// Creation core for the plugin host (`experimental.automation.create`):
+/// the created info, or the failure message carried by the route reply
+/// (TS `Automation.InvalidError` reason / session-not-found message).
+pub(super) async fn create_for_host(
+    input: serde_json::Value,
+    store: &Store,
+    config: &Value,
+) -> Result<serde_json::Value, String> {
+    let parsed: CreateInput = serde_json::from_value(input).map_err(|error| format!("Automation invalid: {error}"))?;
+    match create_typed(&parsed, store, config).await {
+        Ok(Ok(info)) => serde_json::to_value(&info).map_err(|error| error.to_string()),
+        Ok(Err((_, body))) => Err(reply_message(&body)),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Extracts the `message` field from an HTTP error reply body.
+fn reply_message(body: &[u8]) -> String {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| value.get("message").and_then(serde_json::Value::as_str).map(ToOwned::to_owned))
+        .unwrap_or_else(|| String::from_utf8_lossy(body).trim().to_owned())
+}
+
+/// List core for the plugin host (`experimental.automation.list`):
+/// rows for an optional session/directory filter, or the failure
+/// message (unknown session).
+pub(super) async fn list_for_host(
+    session_id: Option<&str>,
+    directory: Option<&str>,
+    store: &Store,
+) -> Result<serde_json::Value, String> {
+    if let Some(id) = session_id
+        && !store.get(id).await.map_err(|e| e.to_string())?.is_some()
+    {
+        return Err(format!("Session not found: {id}"));
+    }
+    let rows = store.automation_list(session_id, directory).await.map_err(|e| e.to_string())?;
+    serde_json::to_value(&rows).map_err(|e| e.to_string())
+}
+
+/// Remove core for the plugin host (`experimental.automation.delete`):
+/// `Ok(true)` when a row was deleted; unknown ids fail like the route.
+pub(super) async fn remove_for_host(id: &str, store: &Store) -> Result<bool, String> {
+    store.automation_remove(id).await.map_err(|e| e.to_string())
 }
 
 /// `GET /api/experimental/automation`

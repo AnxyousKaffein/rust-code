@@ -6,10 +6,10 @@ use opencode_util::error;
 use super::Context;
 use crate::args::ServeArgs;
 
-#[cfg(all(unix, feature = "native-stdio-preview"))]
+#[cfg(feature = "native-stdio-preview")]
 mod preview;
 
-#[cfg(all(unix, feature = "native-stdio-preview"))]
+#[cfg(feature = "native-stdio-preview")]
 pub fn run(_context: &Context, args: &ServeArgs) -> error::Result<()> {
     if args.service && args.stdio {
         opencode_util::bail!("--service and --stdio cannot be combined");
@@ -17,29 +17,42 @@ pub fn run(_context: &Context, args: &ServeArgs) -> error::Result<()> {
     if args.service {
         return service(args);
     }
-    if !args.stdio
-        || args.port != Some(0)
-        || !matches!(args.hostname.as_deref(), None | Some("127.0.0.1"))
-        || !args.cors.is_empty()
-    {
-        opencode_util::bail!(
-            "The native server preview only supports serve --stdio --port 0 on 127.0.0.1 without --cors, or serve --service"
-        );
+    if args.stdio {
+        // TS stdio mode: lease on stdin, JSON ready line on stdout. Hostname,
+        // port and CORS are honored exactly like the foreground mode; without
+        // a port the bind scans from 4096 (see `preview::serve_from`).
+        let hostname = args.hostname.clone().unwrap_or_else(|| "127.0.0.1".into());
+        let port = args.port.map(|port| u16::try_from(port).unwrap_or(0)).unwrap_or(0);
+        return super::client::block_on(preview::serve(preview::Options {
+            addr: (hostname, port),
+            password_plain: None,
+            cors: args.cors.clone(),
+            lease_stdin: true,
+            registration: None,
+            tunnel: None,
+            foreground: false,
+        }))?;
     }
+    // Foreground (`serve` with no mode flags): binds, prints the listening
+    // line (and the generated password when none came from the environment),
+    // and stays until SIGINT/SIGTERM — TS `ServerProcess.run` default mode.
+    let hostname = args.hostname.clone().unwrap_or_else(|| "127.0.0.1".into());
+    let port = args.port.map(|port| u16::try_from(port).unwrap_or(0)).unwrap_or(0);
     super::client::block_on(preview::serve(preview::Options {
-        addr: ("127.0.0.1".into(), 0),
+        addr: (hostname, port),
         password_plain: None,
-        cors: Vec::new(),
-        lease_stdin: true,
+        cors: args.cors.clone(),
+        lease_stdin: false,
         registration: None,
         tunnel: None,
+        foreground: true,
     }))?
 }
 
 /// The managed service (`serve --service`): registers in the state directory, persists its
 /// password, and stays until stopped. Mirrors the TypeScript server process: chdir to home,
 /// incumbent check, address-in-use retry, registration on listen, signal-driven shutdown.
-#[cfg(all(unix, feature = "native-stdio-preview"))]
+#[cfg(feature = "native-stdio-preview")]
 fn service(args: &ServeArgs) -> error::Result<()> {
     let paths = opencode_local::paths::Paths::from_env()?;
     // A sandbox may deny $HOME; the service then keeps the cwd it was launched from.
@@ -112,6 +125,7 @@ fn service(args: &ServeArgs) -> error::Result<()> {
             lease_stdin: false,
             registration: Some(registration),
             tunnel,
+            foreground: false,
         })
         .await
         {
@@ -141,7 +155,7 @@ fn service(args: &ServeArgs) -> error::Result<()> {
 }
 
 /// What the bind retry needs.
-#[cfg(all(unix, feature = "native-stdio-preview"))]
+#[cfg(feature = "native-stdio-preview")]
 struct Retry {
     transport: std::sync::Arc<dyn opencode_api::transport::Transport>,
     file: std::path::PathBuf,
@@ -155,7 +169,7 @@ struct Retry {
 
 /// First bind failed with `AddrInUse`: re-check the incumbent, retry the bind, and fail with the
 /// managed-service message once the deadline passes. Mirrors the TypeScript `launch` catch.
-#[cfg(all(unix, feature = "native-stdio-preview"))]
+#[cfg(feature = "native-stdio-preview")]
 async fn bind_with_incumbent(retry: Retry) -> error::Result<()> {
     let deadline = std::time::Instant::now() + bind_timeout();
     loop {
@@ -184,6 +198,7 @@ async fn bind_with_incumbent(retry: Retry) -> error::Result<()> {
             lease_stdin: false,
             registration: Some(registration),
             tunnel: retry.tunnel.clone(),
+            foreground: false,
         })
         .await
         {
@@ -205,13 +220,13 @@ async fn bind_with_incumbent(retry: Retry) -> error::Result<()> {
     )
 }
 
-#[cfg(all(unix, feature = "native-stdio-preview"))]
+#[cfg(feature = "native-stdio-preview")]
 fn addr_in_use(error: &error::Error) -> bool {
     error.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == ErrorKind::AddrInUse)
         || format!("{error:#}").contains("Address already in use")
 }
 
-#[cfg(all(unix, feature = "native-stdio-preview"))]
+#[cfg(feature = "native-stdio-preview")]
 async fn incumbent_found(
     transport: &std::sync::Arc<dyn opencode_api::transport::Transport>,
     file: &std::path::Path,
@@ -224,7 +239,7 @@ async fn incumbent_found(
 }
 
 /// `OPENCODE_SERVICE_BIND_TIMEOUT_MS` under `OPENCODE_TEST_HOME`, else TS's 15 seconds.
-#[cfg(all(unix, feature = "native-stdio-preview"))]
+#[cfg(feature = "native-stdio-preview")]
 fn bind_timeout() -> Duration {
     if std::env::var_os("OPENCODE_TEST_HOME").is_some()
         && let Ok(ms) = std::env::var("OPENCODE_SERVICE_BIND_TIMEOUT_MS").map(|value| value.parse::<u64>())
@@ -236,7 +251,7 @@ fn bind_timeout() -> Duration {
     Duration::from_secs(15)
 }
 
-#[cfg(all(unix, feature = "native-stdio-preview"))]
+#[cfg(feature = "native-stdio-preview")]
 fn generate_password() -> String {
     use base64::Engine as _;
     use ring::rand::{SecureRandom, SystemRandom};
@@ -246,7 +261,7 @@ fn generate_password() -> String {
 }
 
 /// The tunnel target: a wildcard bind is reached over loopback (as TS does).
-#[cfg(all(unix, feature = "native-stdio-preview"))]
+#[cfg(feature = "native-stdio-preview")]
 fn tunnel_target(hostname: &str, port: u16) -> String {
     if hostname == "0.0.0.0" || hostname == "::" {
         format!("127.0.0.1:{port}")
@@ -257,13 +272,13 @@ fn tunnel_target(hostname: &str, port: u16) -> String {
     }
 }
 
-#[cfg(all(unix, feature = "native-stdio-preview"))]
+#[cfg(feature = "native-stdio-preview")]
 fn service_url(hostname: &str, port: u16) -> String {
     if hostname.contains(':') { format!("http://[{hostname}]:{port}") } else { format!("http://{hostname}:{port}") }
 }
 
 /// Names the process listening on a TCP port (best effort), as the TS `PortOwner.describe` does.
-#[cfg(all(unix, feature = "native-stdio-preview"))]
+#[cfg(feature = "native-stdio-preview")]
 mod port_owner {
     use std::process::{Command, Stdio};
     use std::time::Duration;
@@ -337,11 +352,6 @@ mod port_owner {
         }
         address == "*" || address == host
     }
-}
-
-#[cfg(all(not(unix), feature = "native-stdio-preview"))]
-pub fn run(_context: &Context, _args: &ServeArgs) -> error::Result<()> {
-    opencode_util::bail!("The native server preview requires Unix");
 }
 
 #[cfg(not(feature = "native-stdio-preview"))]

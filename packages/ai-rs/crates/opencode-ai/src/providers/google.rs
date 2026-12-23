@@ -71,6 +71,48 @@ impl_provider_speech!(Google);
 impl_provider_transcription!(Google);
 
 impl Google {
+    /// Build the Google provider under an explicit provider id (e.g.
+    /// `google-ai-plan`, whose Interactions calls take the per-user-quota
+    /// rewrite in the protocol). Auth/base still resolve via `.api_key(…)`
+    /// / `.base_url(…)` on the returned handle.
+    pub fn with_id(id: impl Into<crate::schema::ids::ProviderId>) -> Self {
+        let mut builder = Provider::builder(id)
+            .base_url(DEFAULT_BASE_URL)
+            .auth(AuthSource::header_env(
+                "x-goog-api-key",
+                API_KEY_ENV_VARS.iter().copied(),
+            ))
+            .api(gemini::api())
+            .api(google_interactions::api());
+        #[cfg(feature = "image")]
+        {
+            builder = builder
+                .api(crate::protocols::google_images::api())
+                .api(crate::protocols::google_interactions_images::api());
+        }
+        #[cfg(feature = "video")]
+        {
+            builder = builder.api(crate::protocols::google_interactions_video::api());
+        }
+        #[cfg(feature = "embedding")]
+        {
+            builder = builder.api(crate::protocols::google_embed_content::api());
+        }
+        #[cfg(feature = "decision")]
+        {
+            builder = builder.api(crate::protocols::google_decisions::api());
+        }
+        #[cfg(feature = "speech")]
+        {
+            builder = builder.api(crate::protocols::google_speech::api());
+        }
+        #[cfg(feature = "transcription")]
+        {
+            builder = builder.api(crate::protocols::google_transcription::api());
+        }
+        Self::from_provider(builder.build_builtin())
+    }
+
     /// Build the Google provider reading `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_API_KEY`,
     /// or `GOOGLE_API_KEY` lazily on each request (`x-goog-api-key` header).
     pub fn from_env() -> Self {

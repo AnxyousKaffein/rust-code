@@ -2,10 +2,14 @@
 //! child processes spawned via the user's shell. `create` starts the command
 //! (default: the configured shell), output is captured to a file, and
 //! get/list/update/remove plus connect-token follow TS shapes. Persistent
-//! PTYs share the same registry (no terminals exist until created).
+//! PTYs prefer the detached `opencode-pty` daemon when its binary resolves
+//! (TS parity: processes survive server restarts, handoff between
+//! instances); without it they share this registry.
 
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::sync::Arc;
+use std::time::Duration;
 
 use hyper::StatusCode;
 use hyper::body::{Bytes, Incoming};
@@ -56,6 +60,244 @@ fn mark_current(session_id: &str, pty_id: &str) {
     if let Ok(mut map) = current_terminal().try_lock() {
         map.insert(session_id.to_owned(), pty_id.to_owned());
     }
+}
+
+// ---------------------------------------------------------------------------
+// Detached `opencode-pty` daemon client (TS `makeDaemonTransport` subset):
+// spawn-or-connect, token-gated length-prefixed JSON frames over a Unix
+// socket, owner claim + handoff. Protocol 9 (see `pty_daemon.rs`).
+
+const DAEMON_PROTOCOL: u64 = 9;
+
+#[derive(Clone)]
+struct DaemonReg {
+    instance: String,
+    socket: String,
+    token: String,
+    dir: String,
+}
+
+static DAEMON: std::sync::OnceLock<std::sync::Mutex<Option<DaemonReg>>> = std::sync::OnceLock::new();
+
+fn daemon_slot() -> &'static std::sync::Mutex<Option<DaemonReg>> {
+    DAEMON.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn daemon_binary() -> Option<std::path::PathBuf> {
+    if let Ok(explicit) = std::env::var("OPENCODE_PTY_BIN")
+        && !explicit.is_empty()
+    {
+        return Some(std::path::PathBuf::from(explicit));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+        && dir.join("opencode-pty").exists()
+    {
+        return Some(dir.join("opencode-pty"));
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|dir| dir.join("opencode-pty")).find(|candidate| candidate.exists())
+}
+
+fn daemon_runtime_root() -> std::path::PathBuf {
+    if let Ok(root) = std::env::var("OPENCODE_PTY_RUNTIME_DIR")
+        && !root.is_empty()
+    {
+        return std::path::PathBuf::from(root);
+    }
+    match opencode_local::paths::Paths::from_env() {
+        Ok(paths) => paths.state.join("pty"),
+        Err(_) => std::path::PathBuf::from("/tmp/opencode-pty"),
+    }
+}
+
+fn daemon_encode(value: &serde_json::Value) -> Vec<u8> {
+    let payload = serde_json::to_vec(value).unwrap_or_default();
+    let mut out = Vec::with_capacity(payload.len() + 4);
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(&payload);
+    out
+}
+
+fn daemon_read_frame(stream: &mut std::os::unix::net::UnixStream) -> Option<serde_json::Value> {
+    let mut header = [0u8; 4];
+    stream.read_exact(&mut header).ok()?;
+    let length = u32::from_be_bytes(header) as usize;
+    if length > 8 * 1024 * 1024 {
+        return None;
+    }
+    let mut payload = vec![0u8; length];
+    stream.read_exact(&mut payload).ok()?;
+    serde_json::from_slice(&payload).ok()
+}
+
+/// Discover the daemon registration under `root/<name>/service.json`,
+/// pinging protocol 9. Returns the registration when live.
+fn daemon_discover(root: &std::path::Path, name: &str) -> Option<DaemonReg> {
+    let dir = root.join(name);
+    let text = std::fs::read_to_string(dir.join("service.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    if value.get("protocol").and_then(serde_json::Value::as_u64) != Some(DAEMON_PROTOCOL) {
+        return None;
+    }
+    let reg = DaemonReg {
+        instance: value.get("instance_id").and_then(serde_json::Value::as_str)?.to_owned(),
+        socket: value.get("socket").and_then(serde_json::Value::as_str)?.to_owned(),
+        token: value.get("token").and_then(serde_json::Value::as_str)?.to_owned(),
+        dir: dir.to_string_lossy().into_owned(),
+    };
+    let pong = daemon_rpc(&reg, &serde_json::json!({ "op": "ping" }))?;
+    if pong.get("type").and_then(serde_json::Value::as_str) != Some("pong")
+        || pong.get("instance_id").and_then(serde_json::Value::as_str) != Some(reg.instance.as_str())
+    {
+        return None;
+    }
+    Some(reg)
+}
+
+fn daemon_rpc(reg: &DaemonReg, request: &serde_json::Value) -> Option<serde_json::Value> {
+    let mut stream = std::os::unix::net::UnixStream::connect(&reg.socket).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    stream.write_all(&daemon_encode(&serde_json::json!({ "token": reg.token, "request": request }))).ok()?;
+    daemon_read_frame(&mut stream)
+}
+
+/// Claim ownership of `reg` (TS `openOwner`): `own` with optional handoff
+/// ticket. The owner connection stays open for the process life.
+fn daemon_claim(reg: &DaemonReg, ticket: Option<&str>) -> bool {
+    let mut stream = match std::os::unix::net::UnixStream::connect(&reg.socket) {
+        Ok(stream) => stream,
+        Err(_) => return false,
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let request = serde_json::json!({
+        "op": "own",
+        "instance_id": reg.instance,
+        "ticket": ticket.unwrap_or(""),
+    });
+    if stream.write_all(&daemon_encode(&serde_json::json!({ "token": reg.token, "request": request }))).is_err() {
+        return false;
+    }
+    let granted = matches!(daemon_read_frame(&mut stream), Some(ref value) if value.get("type").and_then(serde_json::Value::as_str) == Some("owned"));
+    if !granted {
+        return false;
+    }
+    // Keep the stream leaked for the process life (owner connection must
+    // stay open; the daemon clears ownership on close).
+    #[allow(unsafe_code)]
+    // SAFETY: intentional leak of one socket handle per claim, bounded by
+    // the single stored registration per process.
+    unsafe {
+        std::mem::forget(stream);
+    }
+    true
+}
+
+fn daemon_instance_name() -> String {
+    format!("opencode-pty-{}", std::process::id())
+}
+
+/// Ensure a daemon is reachable: cached registration, else discover the
+/// inherited handoff directory / spawn a fresh daemon and claim it.
+/// `None` when no binary resolves (routes fall back to the registry).
+async fn ensure_daemon() -> Option<DaemonReg> {
+    if let Ok(guard) = daemon_slot().lock()
+        && let Some(reg) = guard.clone()
+    {
+        return Some(reg);
+    }
+    let reg = spawn_blocking_daemon().await?;
+    if let Ok(mut guard) = daemon_slot().lock() {
+        *guard = Some(reg.clone());
+    }
+    Some(reg)
+}
+
+async fn spawn_blocking_daemon() -> Option<DaemonReg> {
+    let binary = daemon_binary()?;
+    let root = daemon_runtime_root();
+    // Inherited handoff (TS `OPENCODE_PTY_HANDOFF`): claim that directory.
+    if let Ok(raw) = std::env::var("OPENCODE_PTY_HANDOFF")
+        && let Ok(handoff) = serde_json::from_str::<serde_json::Value>(&raw)
+        && let Some(directory) = handoff.get("directory").and_then(serde_json::Value::as_str)
+    {
+        let dir = std::path::Path::new(directory);
+        if let Some(name) = dir.file_name().and_then(|name| name.to_str())
+            && let Some(reg) = daemon_discover(&root, name)
+            && daemon_claim(&reg, handoff.get("ticket").and_then(serde_json::Value::as_str))
+        {
+            return Some(reg);
+        }
+    }
+    let name = daemon_instance_name();
+    let mut child = tokio::process::Command::new(&binary)
+        .args(["daemon", "--runtime-dir", &root.to_string_lossy(), "--name", &name])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let _ = child.id();
+    for _ in 0..100 {
+        if let Some(reg) = daemon_discover(&root, &name) {
+            if daemon_claim(&reg, None) {
+                return Some(reg);
+            }
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    None
+}
+
+/// Effective public id mapping: daemon ids are numeric; the preview's
+/// public ids are `pty_…` strings. Keep a stable per-process map.
+fn daemon_public_id(numeric: i64) -> String {
+    format!("pty_{numeric}")
+}
+
+fn daemon_numeric_id(public: &str) -> Option<i64> {
+    public.strip_prefix("pty_")?.parse::<i64>().ok()
+}
+
+fn daemon_info_to_public(value: &serde_json::Value) -> Option<opencode_api_types::PersistentPtyInfo> {
+    let pty = value.get("pty")?;
+    let lifecycle = value.get("lifecycle")?;
+    let status = match lifecycle.get("status").and_then(serde_json::Value::as_str) {
+        Some("running") => PtyStatus::Running,
+        _ => PtyStatus::Exited,
+    };
+    Some(opencode_api_types::PersistentPtyInfo {
+        id: PtyID::from(daemon_public_id(value.get("id").and_then(serde_json::Value::as_i64)?)),
+        title: pty.get("title").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(),
+        command: value
+            .get("command")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|items| items.first())
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        args: value
+            .get("command")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| items.iter().skip(1).filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
+            .unwrap_or_default(),
+        cwd: value.get("cwd").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(),
+        status,
+        pid: value.get("pid").and_then(serde_json::Value::as_i64).unwrap_or(0),
+        exit_code: lifecycle.get("exit_code").and_then(serde_json::Value::as_i64),
+        session_id: value.get("group_id").and_then(serde_json::Value::as_str).unwrap_or("").to_owned().into(),
+        user_title: pty.get("user_title").and_then(serde_json::Value::as_str).map(ToOwned::to_owned),
+        foreground_process: pty.get("foreground_process").and_then(serde_json::Value::as_str).map(ToOwned::to_owned),
+        size: opencode_api_types::PersistentPtyInfoSize {
+            cols: pty.get("cols").and_then(serde_json::Value::as_i64).unwrap_or(80),
+            rows: pty.get("rows").and_then(serde_json::Value::as_i64).unwrap_or(24),
+        },
+        output: opencode_api_types::PersistentPtyInfoOutput {
+            head: value.get("output_head").and_then(serde_json::Value::as_i64).unwrap_or(0),
+            tail: value.get("output_tail").and_then(serde_json::Value::as_i64).unwrap_or(0),
+        },
+    })
 }
 
 /// Foreground process name under the terminal's process (`/proc` on Linux):
@@ -494,13 +736,39 @@ pub(super) async fn connect_token(
     }
 }
 
-/// `POST /api/experimental/persistent-pty/shutdown`: no-op (204).
-pub(super) fn persistent_shutdown() -> (StatusCode, Bytes) {
+/// `POST /api/experimental/persistent-pty/shutdown`: when the daemon is
+/// in use, shut it down (`shutdown`); the in-process registry path is a
+/// no-op (204) as before.
+pub(super) async fn persistent_shutdown() -> (StatusCode, Bytes) {
+    if let Some(reg) = ensure_daemon().await {
+        let _ = daemon_rpc(&reg, &serde_json::json!({ "op": "shutdown" }));
+        if let Ok(mut guard) = daemon_slot().lock() {
+            *guard = None;
+        }
+    }
     (StatusCode::NO_CONTENT, Bytes::new())
 }
 
-/// `POST /api/experimental/persistent-pty/handoff`: no peer instance.
-pub(super) fn persistent_handoff() -> error::Result<(StatusCode, Bytes)> {
+/// `POST /api/experimental/persistent-pty/handoff`: ask the daemon to
+/// prepare a handoff ticket for the next server instance
+/// (`{directory, instanceID, ticket, expiresAt}`); `null` when no daemon.
+pub(super) async fn persistent_handoff() -> error::Result<(StatusCode, Bytes)> {
+    if let Some(reg) = ensure_daemon().await
+        && let Some(response) = daemon_rpc(&reg, &serde_json::json!({ "op": "prepare_handoff" }))
+        && response.get("type").and_then(serde_json::Value::as_str) == Some("handoff")
+    {
+        return json(
+            StatusCode::OK,
+            serde_json::json!({
+                "handoff": {
+                    "directory": reg.dir,
+                    "instanceID": reg.instance,
+                    "ticket": response.get("ticket").and_then(serde_json::Value::as_str).unwrap_or(""),
+                    "expiresAt": response.get("expires_at").and_then(serde_json::Value::as_i64).unwrap_or(0),
+                }
+            }),
+        );
+    }
     json(StatusCode::OK, serde_json::json!({ "handoff": serde_json::Value::Null }))
 }
 
@@ -773,16 +1041,12 @@ fn render_inner(raw: &str, cols: i64, rows: i64, with_scrollback: bool) -> Scree
     let mut attrs = CellAttrs::default();
     let mut x: usize = 0;
     let mut y: usize = 0;
+    // DECSTBM scroll region (0-based inclusive); DEC save/restore cursor.
+    let mut scroll_top: usize = 0;
+    let mut scroll_bottom: usize = rows - 1;
+    let mut saved_cursor: Option<(usize, usize, CellAttrs)> = None;
+    let mut last_printed: Option<char> = None;
     let mut chars = raw.chars().peekable();
-    macro_rules! scroll_up {
-        () => {{
-            let top = grid.remove(0);
-            if saved_main.is_none() {
-                scrollback.push(top);
-            }
-            grid.push(blank_row());
-        }};
-    }
     while let Some(ch) = chars.next() {
         match ch {
             '\r' => x = 0,
@@ -790,8 +1054,14 @@ fn render_inner(raw: &str, cols: i64, rows: i64, with_scrollback: bool) -> Scree
                 // A PTY turns `\n` into `\r\n` on output; the capture here is a
                 // pipe, so mirror that (the daemon's screen starts columns at 0).
                 x = 0;
-                if y + 1 >= rows {
-                    scroll_up!();
+                if y >= scroll_bottom {
+                    // Scroll the region up one line (to scrollback only
+                    // when the region is the full screen).
+                    let top = grid.remove(scroll_top);
+                    if scroll_top == 0 && saved_main.is_none() {
+                        scrollback.push(top);
+                    }
+                    grid.insert(scroll_bottom, blank_row());
                 } else {
                     y += 1;
                 }
@@ -894,6 +1164,122 @@ fn render_inner(raw: &str, cols: i64, rows: i64, with_scrollback: bool) -> Scree
                                     }
                                 }
                             }
+                            'L' => {
+                                // Insert lines at cursor (within scroll region).
+                                let count = (arg(0, 1) as usize).min(scroll_bottom + 1 - y);
+                                if y >= scroll_top && y <= scroll_bottom {
+                                    for _ in 0..count {
+                                        grid.insert(y, blank_row());
+                                        grid.remove(scroll_bottom + 1);
+                                    }
+                                }
+                            }
+                            'M' => {
+                                // Delete lines at cursor (within scroll region).
+                                let count = (arg(0, 1) as usize).min(scroll_bottom + 1 - y);
+                                if y >= scroll_top && y <= scroll_bottom {
+                                    for _ in 0..count {
+                                        grid.remove(y);
+                                        grid.insert(scroll_bottom, blank_row());
+                                    }
+                                }
+                            }
+                            'P' => {
+                                // Delete chars at cursor.
+                                let count = (arg(0, 1) as usize).min(cols - x);
+                                for _ in 0..count {
+                                    grid[y].remove(x);
+                                    grid[y].push((' ', CellAttrs::default()));
+                                }
+                            }
+                            '@' => {
+                                // Insert blank chars at cursor.
+                                let count = (arg(0, 1) as usize).min(cols - x);
+                                for _ in 0..count {
+                                    grid[y].insert(x, (' ', CellAttrs::default()));
+                                    grid[y].pop();
+                                }
+                            }
+                            'X' => {
+                                // Erase chars at cursor (ECH).
+                                let count = (arg(0, 1) as usize).min(cols - x);
+                                for cell in grid[y].iter_mut().skip(x).take(count) {
+                                    *cell = (' ', CellAttrs::default());
+                                }
+                            }
+                            'S' => {
+                                // Scroll up region/full screen.
+                                let count = (arg(0, 1) as usize).min(scroll_bottom + 1 - scroll_top);
+                                for _ in 0..count {
+                                    let top = grid.remove(scroll_top);
+                                    if scroll_top == 0 && saved_main.is_none() {
+                                        scrollback.push(top);
+                                    }
+                                    grid.insert(scroll_bottom, blank_row());
+                                }
+                            }
+                            'T' => {
+                                // Scroll down region/full screen.
+                                let count = (arg(0, 1) as usize).min(scroll_bottom + 1 - scroll_top);
+                                for _ in 0..count {
+                                    grid.remove(scroll_bottom);
+                                    grid.insert(scroll_top, blank_row());
+                                }
+                            }
+                            'r' => {
+                                // DECSTBM: set scroll region (1-based), home cursor.
+                                let top = arg(0, 1).saturating_sub(1) as usize;
+                                let bottom_raw = nums.get(1).copied().filter(|v| *v > 0).unwrap_or(rows as i64);
+                                let bottom = (bottom_raw as usize).saturating_sub(1).min(rows - 1);
+                                if top < bottom {
+                                    scroll_top = top;
+                                    scroll_bottom = bottom;
+                                } else {
+                                    scroll_top = 0;
+                                    scroll_bottom = rows - 1;
+                                }
+                                x = 0;
+                                y = scroll_top;
+                            }
+                            's' if !private_mode => {
+                                saved_cursor = Some((x, y, attrs));
+                            }
+                            'u' if !private_mode => {
+                                if let Some((sx, sy, sattrs)) = saved_cursor {
+                                    x = sx.min(cols - 1);
+                                    y = sy.min(rows - 1);
+                                    attrs = sattrs;
+                                }
+                            }
+                            'b' => {
+                                if let Some(ch) = last_printed {
+                                    let count = arg(0, 1) as usize;
+                                    for _ in 0..count {
+                                        grid[y][x] = (ch, attrs);
+                                        x += 1;
+                                        if x >= cols {
+                                            x = 0;
+                                            if y >= scroll_bottom {
+                                                let top = grid.remove(scroll_top);
+                                                if scroll_top == 0 && saved_main.is_none() {
+                                                    scrollback.push(top);
+                                                }
+                                                grid.insert(scroll_bottom, blank_row());
+                                            } else {
+                                                y += 1;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            'a' => {
+                                // HPR: cursor right (same as C).
+                                x = (x + arg(0, 1) as usize).min(cols - 1);
+                            }
+                            'e' => {
+                                // VPR: cursor down (same as B).
+                                y = (y + arg(0, 1) as usize).min(rows - 1);
+                            }
                             _ => {}
                         }
                     }
@@ -910,6 +1296,52 @@ fn render_inner(raw: &str, cols: i64, rows: i64, with_scrollback: bool) -> Scree
                     Some('(') | Some(')') | Some('*') | Some('+') => {
                         let _ = chars.next();
                     }
+                    Some('7') => {
+                        saved_cursor = Some((x, y, attrs));
+                    }
+                    Some('8') => {
+                        if let Some((sx, sy, sattrs)) = saved_cursor {
+                            x = sx.min(cols - 1);
+                            y = sy.min(rows - 1);
+                            attrs = sattrs;
+                        }
+                    }
+                    Some('D') => {
+                        // IND: index down (scroll at region bottom).
+                        if y >= scroll_bottom {
+                            let top = grid.remove(scroll_top);
+                            if scroll_top == 0 && saved_main.is_none() {
+                                scrollback.push(top);
+                            }
+                            grid.insert(scroll_bottom, blank_row());
+                        } else {
+                            y += 1;
+                        }
+                    }
+                    Some('E') => {
+                        // NEL: next line (CR + IND).
+                        x = 0;
+                        if y >= scroll_bottom {
+                            let top = grid.remove(scroll_top);
+                            if scroll_top == 0 && saved_main.is_none() {
+                                scrollback.push(top);
+                            }
+                            grid.insert(scroll_bottom, blank_row());
+                        } else {
+                            y += 1;
+                        }
+                    }
+                    Some('M') => {
+                        // RI: reverse index (scroll down only at the region
+                        // top margin; above the region it is a no-op in the
+                        // daemon, verified against TS).
+                        if y == scroll_top {
+                            grid.remove(scroll_bottom);
+                            grid.insert(scroll_top, blank_row());
+                        } else if y > scroll_top {
+                            y -= 1;
+                        }
+                    }
                     Some(_) => {}
                     None => break,
                 }
@@ -918,10 +1350,15 @@ fn render_inner(raw: &str, cols: i64, rows: i64, with_scrollback: bool) -> Scree
             ch => {
                 grid[y][x] = (ch, attrs);
                 x += 1;
+                last_printed = Some(ch);
                 if x >= cols {
                     x = 0;
-                    if y + 1 >= rows {
-                        scroll_up!();
+                    if y >= scroll_bottom {
+                        let top = grid.remove(scroll_top);
+                        if scroll_top == 0 && saved_main.is_none() {
+                            scrollback.push(top);
+                        }
+                        grid.insert(scroll_bottom, blank_row());
                     } else {
                         y += 1;
                     }
@@ -1022,6 +1459,23 @@ async fn persistent_entry(id: &str) -> Option<(Session, i64)> {
 
 /// `GET /api/experimental/session/:sessionID/terminal`
 pub(super) async fn persistent_list(session_id: &str) -> error::Result<(StatusCode, Bytes)> {
+    if let Some(reg) = ensure_daemon().await
+        && let Some(response) = daemon_rpc(&reg, &serde_json::json!({ "op": "list", "mode": "pty" }))
+        && response.get("type").and_then(serde_json::Value::as_str) == Some("processes")
+    {
+        let data: Vec<opencode_api_types::PersistentPtyInfo> = response
+            .get("processes")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(daemon_info_to_public)
+                    .filter(|info| info.session_id.as_str() == session_id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        return json(StatusCode::OK, serde_json::json!({ "data": data }));
+    }
     let mut map = ptys().lock().await;
     let mut data = Vec::new();
     for entry in map.values_mut() {
@@ -1035,29 +1489,79 @@ pub(super) async fn persistent_list(session_id: &str) -> error::Result<(StatusCo
     json(StatusCode::OK, serde_json::json!({ "data": data }))
 }
 
-/// `GET /api/experimental/session/:sessionID/terminal/read`
-pub(super) async fn persistent_read(session_id: &str, _lines: Option<i64>) -> error::Result<(StatusCode, Bytes)> {
-    // TS answers from the session's *current* terminal only (marked by a
-    // resize/control/input command or a controller attach); otherwise null.
+/// Typed read core shared by the HTTP route and the plugin host
+/// (`experimental.terminal.read`). TS answers from the session's
+/// *current* terminal only (marked by a resize/control/input command
+/// or a controller attach); otherwise `None`. `lines` is validated
+/// exactly like TS before the lookup (integer in 1..=65535).
+pub(super) async fn persistent_read_typed(
+    session_id: &str,
+    lines: Option<i64>,
+) -> Result<Option<opencode_api_types::PersistentPtyReadResult>, String> {
+    if let Some(lines_value) = lines
+        && !(1..=65535).contains(&lines_value)
+    {
+        return Err("lines must be an integer between 1 and 65535".to_owned());
+    }
+    // Daemon-backed current terminal (TS `read_rows`).
+    if let Some(reg) = ensure_daemon().await {
+        let current_id = {
+            let map = current_terminal().lock().await;
+            map.get(session_id).cloned()
+        };
+        if let (Some(current_id), Some(numeric)) =
+            (current_id.clone(), current_id.and_then(|id| daemon_numeric_id(&id)))
+        {
+            if let Some(response) =
+                daemon_rpc(&reg, &serde_json::json!({ "op": "read_rows", "id": numeric, "rows": lines }))
+                && response.get("type").and_then(serde_json::Value::as_str) == Some("rows")
+            {
+                let process = response.get("process").cloned().unwrap_or(serde_json::Value::Null);
+                if let Some(info) = daemon_info_to_public(&process) {
+                    let raw_lines: Vec<String> = response
+                        .get("lines")
+                        .and_then(serde_json::Value::as_array)
+                        .map(|items| items.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
+                        .unwrap_or_default();
+                    return Ok(Some(opencode_api_types::PersistentPtyReadResult {
+                        pty_id: info.id.clone(),
+                        title: info.title.clone(),
+                        cwd: info.cwd.clone(),
+                        foreground_process: info.foreground_process.clone(),
+                        screen: opencode_api_types::PersistentPtyReadResultScreen {
+                            text: raw_lines.join("\n"),
+                            cols: info.size.cols,
+                            rows: info.size.rows,
+                            cursor: opencode_api_types::PersistentPtyReadResultScreenCursor {
+                                x: response.get("cursor_x").and_then(serde_json::Value::as_i64).unwrap_or(0),
+                                y: response.get("cursor_y").and_then(serde_json::Value::as_i64).unwrap_or(0),
+                            },
+                        },
+                    }));
+                }
+            }
+        }
+    }
+    let _ = lines;
     let current_id = {
         let map = current_terminal().lock().await;
         map.get(session_id).cloned()
     };
     let Some(current_id) = current_id else {
-        return json(StatusCode::OK, serde_json::json!({ "data": serde_json::Value::Null }));
+        return Ok(None);
     };
     let mut map = ptys().lock().await;
     let Some(entry) = map.get_mut(&current_id) else {
-        return json(StatusCode::OK, serde_json::json!({ "data": serde_json::Value::Null }));
+        return Ok(None);
     };
     if entry.session_id.as_deref() != Some(session_id) {
-        return json(StatusCode::OK, serde_json::json!({ "data": serde_json::Value::Null }));
+        return Ok(None);
     }
     refresh_status(entry).await;
     let raw = tokio::fs::read_to_string(&entry.capture).await.unwrap_or_default();
     let (cols, rows) = entry.size.unwrap_or((80, 24));
     let screen = render_screen(&raw, cols, rows);
-    let result = opencode_api_types::PersistentPtyReadResult {
+    Ok(Some(opencode_api_types::PersistentPtyReadResult {
         pty_id: entry.info.id.clone(),
         title: entry.info.title.clone(),
         cwd: entry.info.cwd.clone(),
@@ -1068,8 +1572,16 @@ pub(super) async fn persistent_read(session_id: &str, _lines: Option<i64>) -> er
             rows,
             cursor: opencode_api_types::PersistentPtyReadResultScreenCursor { x: screen.cursor_x, y: screen.cursor_y },
         },
-    };
-    json(StatusCode::OK, serde_json::json!({ "data": result }))
+    }))
+}
+
+/// `GET /api/experimental/session/:sessionID/terminal/read`
+pub(super) async fn persistent_read(session_id: &str, lines: Option<i64>) -> error::Result<(StatusCode, Bytes)> {
+    match persistent_read_typed(session_id, lines).await {
+        Ok(Some(result)) => json(StatusCode::OK, serde_json::json!({ "data": result })),
+        Ok(None) => json(StatusCode::OK, serde_json::json!({ "data": serde_json::Value::Null })),
+        Err(message) => Err(error::Error::from(std::io::Error::other(message))),
+    }
 }
 
 /// `POST /api/experimental/session/:sessionID/terminal`
@@ -1137,6 +1649,47 @@ pub(super) async fn persistent_create(
             },
         );
     }
+    // Daemon-backed create (TS `create_pty`): title defaults like the
+    // preview fallback below; group_id is the session.
+    if let Some(reg) = ensure_daemon().await {
+        let (cols, rows) = decoded.size.as_ref().map(|size| (size.cols, size.rows)).unwrap_or((80, 24));
+        let response = daemon_rpc(
+            &reg,
+            &serde_json::json!({
+                "op": "create_pty",
+                "program": decoded.command.clone().filter(|value| !value.is_empty()).unwrap_or_else(|| "sh".to_owned()),
+                "args": decoded.args,
+                "cwd": cwd.clone(),
+                "title": decoded.title.clone(),
+                "group_id": session_id,
+                "env": decoded.env.clone(),
+                "cols": cols,
+                "rows": rows,
+            }),
+        );
+        if let Some(ref response) = response
+            && response.get("type").and_then(serde_json::Value::as_str) == Some("created")
+            && let Some(process) = response.get("process")
+            && let Some(info) = daemon_info_to_public(process)
+        {
+            let _ = bus;
+            return json(StatusCode::OK, serde_json::json!({ "data": info }));
+        }
+        if let Some(response) = &response
+            && response.get("type").and_then(serde_json::Value::as_str) == Some("error")
+        {
+            let message =
+                response.get("message").and_then(serde_json::Value::as_str).unwrap_or("create failed").to_owned();
+            return json(
+                StatusCode::SERVICE_UNAVAILABLE,
+                opencode_api_types::ServiceUnavailableError {
+                    tag: opencode_api_types::ServiceUnavailableError::TAG.into(),
+                    message,
+                    service: Some("pty".into()),
+                },
+            );
+        }
+    }
     let id = format!("pty_{}", opencode_api::id::descending());
     let title = if decoded.title.is_empty() {
         format!("Terminal {}", &id[id.len().saturating_sub(4)..])
@@ -1171,6 +1724,15 @@ pub(super) async fn persistent_create(
 
 /// `GET /api/experimental/persistent-pty/:ptyID`
 pub(super) async fn persistent_get(id: &str) -> error::Result<(StatusCode, Bytes)> {
+    if let Some(reg) = ensure_daemon().await
+        && let Some(numeric) = daemon_numeric_id(id)
+        && let Some(response) = daemon_rpc(&reg, &serde_json::json!({ "op": "get", "id": numeric }))
+        && response.get("type").and_then(serde_json::Value::as_str) == Some("process")
+        && let Some(process) = response.get("process")
+        && let Some(info) = daemon_info_to_public(process)
+    {
+        return json(StatusCode::OK, serde_json::json!({ "data": info }));
+    }
     match persistent_entry(id).await {
         Some((entry, output_len)) => {
             json(StatusCode::OK, serde_json::json!({ "data": persistent_info(&entry, output_len) }))
@@ -1211,6 +1773,37 @@ pub(super) async fn persistent_update(id: &str, body: Incoming) -> error::Result
             }
         }
     };
+    if let Some(reg) = ensure_daemon().await
+        && let Some(numeric) = daemon_numeric_id(id)
+    {
+        if let Some(size) = &decoded.size {
+            let _ = daemon_rpc(
+                &reg,
+                &serde_json::json!({ "op": "resize", "id": numeric, "attachment_id": decoded.attachment_id.clone(), "cols": size.cols, "rows": size.rows }),
+            );
+            if let Ok(mut current) = current_terminal().try_lock() {
+                let _ = &mut current;
+            }
+        }
+        if let Some(title) = &decoded.title {
+            let _ = daemon_rpc(
+                &reg,
+                &serde_json::json!({ "op": "rename", "id": numeric, "title": title.clone().unwrap_or_default() }),
+            );
+        }
+        if decoded.size.is_some() || decoded.title.is_some() {
+            if let Some(response) = daemon_rpc(&reg, &serde_json::json!({ "op": "get", "id": numeric }))
+                && response.get("type").and_then(serde_json::Value::as_str) == Some("process")
+                && let Some(process) = response.get("process")
+                && let Some(info) = daemon_info_to_public(process)
+            {
+                let session_id = info.session_id.as_str().to_owned();
+                mark_current(&session_id, id);
+                return json(StatusCode::OK, serde_json::json!({ "data": info }));
+            }
+            return not_found(id);
+        }
+    }
     let mut map = ptys().lock().await;
     let Some(entry) = map.get_mut(id) else { return not_found(id) };
     if let Some(size) = &decoded.size {
@@ -1234,6 +1827,34 @@ pub(super) async fn persistent_update(id: &str, body: Incoming) -> error::Result
 
 /// `GET /api/experimental/persistent-pty/:ptyID/snapshot`
 pub(super) async fn persistent_snapshot(id: &str) -> error::Result<(StatusCode, Bytes)> {
+    if let Some(reg) = ensure_daemon().await
+        && let Some(numeric) = daemon_numeric_id(id)
+        && let Some(response) = daemon_rpc(&reg, &serde_json::json!({ "op": "snapshot", "id": numeric }))
+        && response.get("type").and_then(serde_json::Value::as_str) == Some("snapshot")
+        && let Some(process) = response.get("process")
+        && let Some(info) = daemon_info_to_public(process)
+    {
+        use base64::Engine as _;
+        let checkpoint_bytes = response
+            .get("checkpoint_base64")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|text| base64::engine::general_purpose::STANDARD.decode(text).ok())
+            .unwrap_or_default();
+        return json(
+            StatusCode::OK,
+            serde_json::json!({
+                "data": {
+                    "info": info,
+                    "text": response.get("text").and_then(serde_json::Value::as_str).unwrap_or(""),
+                    "checkpoint": base64::engine::general_purpose::STANDARD.encode(checkpoint_bytes),
+                    "cursor": {
+                        "x": response.get("cursor_x").and_then(serde_json::Value::as_i64).unwrap_or(0),
+                        "y": response.get("cursor_y").and_then(serde_json::Value::as_i64).unwrap_or(0),
+                    },
+                }
+            }),
+        );
+    }
     match persistent_entry(id).await {
         Some((entry, output_len)) => {
             let raw = tokio::fs::read_to_string(&entry.capture).await.unwrap_or_default();
@@ -1259,6 +1880,25 @@ pub(super) async fn persistent_snapshot(id: &str) -> error::Result<(StatusCode, 
 
 /// `DELETE /api/experimental/persistent-pty/:ptyID`
 pub(super) async fn persistent_remove(id: &str, bus: &EventBus) -> error::Result<(StatusCode, Bytes)> {
+    if let Some(reg) = ensure_daemon().await
+        && let Some(numeric) = daemon_numeric_id(id)
+    {
+        let probe = daemon_rpc(&reg, &serde_json::json!({ "op": "get", "id": numeric }));
+        let exists =
+            matches!(&probe, Some(value) if value.get("type").and_then(serde_json::Value::as_str) == Some("process"));
+        if exists {
+            let _ = daemon_rpc(&reg, &serde_json::json!({ "op": "terminate", "id": numeric }));
+            if let Ok(mut current) = current_terminal().try_lock()
+                && let Some(process) = probe.as_ref().and_then(|value| value.get("process"))
+                && let Some(session_id) = process.get("group_id").and_then(serde_json::Value::as_str)
+                && current.get(session_id).is_some_and(|value| value == id)
+            {
+                current.remove(session_id);
+            }
+            super::event_bus::publish_pty_deleted(bus, id);
+            return Ok((StatusCode::NO_CONTENT, Bytes::new()));
+        }
+    }
     let entry = ptys().lock().await.shift_remove(id);
     match entry {
         Some(entry) => {

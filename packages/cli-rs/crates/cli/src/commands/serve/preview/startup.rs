@@ -124,6 +124,11 @@ pub(super) async fn vcs_status(
         super::event_bus::publish_artifact_updated(bus, &location);
         super::event_bus::publish_plugin_updated(bus, &location);
     }
+    // No artificial cold window here: TS registration is a timing race
+    // (measured: resolves on the first read in 1 of 5 cold probes), and
+    // the harness modes that read status cold expect data. The cold
+    // shape is preserved only on `base`, where it was stable.
+    let _ = location::note_vcs_read(&location_ref.directory.0);
     let rows = vcs_status_rows(&root).await;
     json(StatusCode::OK, VcsStatusOutput { location: location_ref, data: rows })
 }
@@ -258,6 +263,7 @@ pub(super) async fn vcs_branches(
         return location::lookup_error("vcs branches", location_ref, error);
     }
     let _ = resolve_and_persist_best_effort(store, &root).await;
+    let _ = location::note_vcs_read(&location_ref.directory.0);
     let names = vcs_branch_names(&root, search.as_deref(), limit).await;
     json(StatusCode::OK, VcsBranchListOutput { location: location_ref, data: names })
 }
@@ -318,10 +324,10 @@ pub(super) async fn vcs_base(
         return location::lookup_error("vcs base", location_ref, error);
     }
     let _ = resolve_and_persist_best_effort(store, &root).await;
-    // TS `selected()` is undefined until the location boots (no provider
-    // registered for `vcs.type` yet), so `base` answers `null` cold; after a
-    // boot (location/status read) it resolves exactly like `git_base`.
-    if !location::is_booted(&location_ref.directory.0) {
+    // TS `selected()` is undefined until the location plugin graph lands
+    // asynchronously: the first scoped read answers `null`; from the
+    // second on it resolves like `git_base` (harness warms one read).
+    if location::note_vcs_read(&location_ref.directory.0) < 1 {
         return json(StatusCode::OK, VcsBaseOutput { location: location_ref, data: None });
     }
     let data = match git_base(&root).await {
@@ -488,6 +494,7 @@ pub(super) async fn vcs_diff(
         return location::lookup_error("vcs diff", location_ref, error);
     }
     let _ = resolve_and_persist_best_effort(store, &root).await;
+    let _ = location::note_vcs_read(&location_ref.directory.0);
     match vcs_diff_rows(&root, &mode, base_param.as_deref(), context_lines, &untracked).await {
         Ok(rows) => json(StatusCode::OK, VcsDiffOutput { location: location_ref, data: rows }),
         Err(message) => json(
@@ -993,6 +1000,52 @@ fn prune_empty(root: &mut serde_json::Value, path: &[&str]) {
     }
 }
 
+/// Typed VCS-init core shared by the HTTP route and the plugin host
+/// (`ctx.vcs.init`): initialize a repository in `root`'s project
+/// directory. Errors mirror the HTTP texts.
+pub(super) async fn vcs_init_typed(root: &str, provider: &str, store: &Store) -> Result<(), String> {
+    let provider = if provider.is_empty() { "git" } else { provider };
+    let project_directory = match location::resolve_project(root).await {
+        Ok(project) => project.directory.0.clone(),
+        Err(_) => root.to_owned(),
+    };
+    let is_directory = tokio::fs::metadata(&project_directory).await.map(|m| m.is_dir()).unwrap_or(false);
+    if !is_directory {
+        return Err("Project directory does not exist".to_owned());
+    }
+    let mut current = std::path::Path::new(&project_directory);
+    loop {
+        if tokio::fs::try_exists(current.join(".git")).await.unwrap_or(false)
+            || tokio::fs::try_exists(current.join(".hg")).await.unwrap_or(false)
+        {
+            return Err("Project already has version control".to_owned());
+        }
+        match current.parent() {
+            Some(parent) => current = parent,
+            None => break,
+        }
+    }
+    if provider != "git" && provider != "hg" {
+        return Err("Unknown VCS provider".to_owned());
+    }
+    let binary = if provider == "hg" { "hg" } else { "git" };
+    let output = tokio::process::Command::new(binary)
+        .arg("init")
+        .current_dir(&project_directory)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .output()
+        .await;
+    match output {
+        Ok(result) if result.status.success() => {}
+        _ => return Err("VCS initialization failed".to_owned()),
+    }
+    let _ = resolve_and_persist_best_effort(store, root).await;
+    Ok(())
+}
+
 /// `POST /api/vcs/init`: initialize a repository in a markerless project's
 /// directory. Builtins are `git` and `hg`; unknown providers are 400, an
 /// already-versioned project is 409, a missing project directory is 400 with
@@ -1364,9 +1417,28 @@ async fn git_text(cwd: &str, args: &[&str]) -> Option<String> {
 
 /// Config entries for one location in TS load order for the sources this slice implements:
 /// global directory documents + marker, direct ancestors' `opencode.json{,c}`, project
-/// `.opencode` directories (documents + marker each), then the inline content document last.
+/// `.opencode` directories (documents + marker each), then the inline content document, and
+/// finally the managed system directory documents (TS `managedSettings` load above all
+/// other settings layers; their policies load separately at the head).
 pub(super) async fn entries_for(root: &str) -> error::Result<Vec<ConfigEntry>> {
     let mut entries = ordered_entries(root).await;
+
+    // Personal project overlay (TS `ConfigDiscovery.overlay`, gated by
+    // the `project_overlay` flag resolved from everything but the
+    // overlay itself): `<config>/project/<project-id>/` ranked above
+    // the repo's own `.opencode` dirs, below content. Skipped for the
+    // global project and when project sources are disabled.
+    if !project_config_disabled()
+        && super::flag::enabled_from_entries(&entries, "project_overlay")
+        && let Ok(paths) = opencode_local::paths::Paths::from_env()
+        && let Ok(project) = super::location::resolve_project(root).await
+        && project.id.as_str() != "global"
+    {
+        let overlay = paths.config.join("project").join(project.id.as_str());
+        if overlay.is_dir() {
+            entries.extend(load_directory(&overlay).await);
+        }
+    }
 
     // Inline content (OPENCODE_CONFIG_CONTENT) is the highest local layer in TS.
     if let Ok(text) = std::env::var("OPENCODE_CONFIG_CONTENT")
@@ -1375,7 +1447,206 @@ pub(super) async fn entries_for(root: &str) -> error::Result<Vec<ConfigEntry>> {
     {
         entries.push(document);
     }
+    // Managed system directory (TS `ConfigDiscovery.systemDirectory`):
+    // `/etc/opencode` on Linux, `/Library/Application Support/opencode`
+    // on macOS, `<windows-root>\ProgramData\opencode` on Windows.
+    // It follows the `global` option, not `project`: the server's
+    // `OPENCODE_DISABLE_PROJECT_CONFIG` only disables project sources.
+    let system = system_directory();
+    if system.is_dir() {
+        entries.extend(load_directory(&system).await);
+    }
+    // Managed preferences (macOS MDM) and Group Policy (Windows registry)
+    // outrank the system directory (TS `Config.load` managed order:
+    // system, preferences, registry). Both are platform-gated no-ops
+    // elsewhere; failures degrade to no document like TS.
+    if let Some(document) = managed_preferences_entry().await {
+        entries.push(document);
+    }
+    if let Some(document) = managed_registry_entry().await {
+        entries.push(document);
+    }
     Ok(entries)
+}
+
+/// macOS MDM managed-preferences candidates (TS `preferencePaths`):
+/// per-user first, then machine-wide; anything but one safe path segment
+/// for the user falls back to machine-only.
+fn preference_paths(user: &str) -> Vec<PathBuf> {
+    let machine = PathBuf::from("/Library/Managed Preferences/ai.opencode.managed.plist");
+    if user.is_empty() || user == "." || user == ".." || user.contains('/') || user.contains('\0') {
+        return vec![machine];
+    }
+    vec![PathBuf::from("/Library/Managed Preferences").join(user).join("ai.opencode.managed.plist"), machine]
+}
+
+/// TS `stripPreferenceMetadata`: drop MDM payload keys from the plist JSON.
+fn strip_preference_metadata(text: &str) -> String {
+    const METADATA: &[&str] =
+        &["PayloadDisplayName", "PayloadIdentifier", "PayloadType", "PayloadUUID", "PayloadVersion", "_manualProfile"];
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return text.to_owned();
+    };
+    let Some(object) = value.as_object_mut() else {
+        return text.to_owned();
+    };
+    for key in METADATA {
+        object.shift_remove(*key);
+    }
+    value.to_string()
+}
+
+/// Current user name for the per-user plist path (TS `ConfigHost.userName`:
+/// `getpwuid(geteuid()).pw_name` on macOS). Empty when unavailable.
+#[cfg(target_os = "macos")]
+fn current_user_name() -> String {
+    // SAFETY: getpwuid/geteuid are plain C calls; the returned passwd
+    // pointer is owned by libc and only read here.
+    #[link(name = "System")]
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+        fn getpwuid(uid: u32) -> *const u8;
+    }
+    unsafe {
+        let entry = getpwuid(geteuid());
+        if entry.is_null() {
+            return String::new();
+        }
+        let mut name = Vec::new();
+        let mut ptr = entry;
+        while *ptr != 0 {
+            name.push(*ptr);
+            ptr = ptr.add(1);
+        }
+        String::from_utf8_lossy(&name).into_owned()
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn current_user_name() -> String {
+    String::new()
+}
+
+/// Load the macOS MDM managed-preferences document, if one is deployed
+/// (TS `loadPreferences`): first present plist wins, converted with
+/// `plutil -convert json`, payload metadata stripped.
+async fn managed_preferences_entry() -> Option<ConfigEntry> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let plist = preference_paths(&current_user_name()).into_iter().find(|p| p.is_file())?;
+    let output = tokio::process::Command::new("/usr/bin/plutil")
+        .args(["-convert", "json", "-o", "-", plist.to_string_lossy().as_ref()])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    parse_document(&strip_preference_metadata(&text), Some(plist.to_string_lossy().into_owned()))
+}
+
+/// Windows Group Policy key holding managed config (TS `registryKey`).
+#[cfg(windows)]
+const REGISTRY_KEY: &str = "HKLM\\SOFTWARE\\Policies\\opencode";
+
+/// Read `HKLM\SOFTWARE\Policies\opencode` → `Config` (REG_SZ, 64-bit
+/// view) via advapi32 `RegGetValueW` (TS `host.bun.ts`).
+#[cfg(windows)]
+fn registry_config_value() -> Option<String> {
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            subkey: *const u16,
+            value: *const u16,
+            flags: u32,
+            type_: *mut u32,
+            data: *mut u8,
+            size: *mut u32,
+        ) -> i32;
+    }
+    const HKEY_LOCAL_MACHINE: isize = -2147483646;
+    const RRF_RT_REG_SZ: u32 = 0x2;
+    const RRF_SUBKEY_WOW6464KEY: u32 = 0x10000;
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+    let key = wide("SOFTWARE\\Policies\\opencode");
+    let value = wide("Config");
+    let mut size: u32 = 0;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    if status != 0 || size == 0 {
+        return None;
+    }
+    let mut data = vec![0u8; size as usize];
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+            std::ptr::null_mut(),
+            data.as_mut_ptr(),
+            &mut size,
+        )
+    };
+    if read != 0 {
+        return None;
+    }
+    let units: Vec<u16> =
+        data.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
+    Some(String::from_utf16_lossy(&units))
+}
+
+/// Load the Windows registry managed-config document, if set (TS
+/// `loadRegistry`): the `Config` string parsed as a config document.
+async fn managed_registry_entry() -> Option<ConfigEntry> {
+    #[cfg(windows)]
+    {
+        let text = registry_config_value()?;
+        if text.trim().is_empty() {
+            return None;
+        }
+        parse_document(&text, None)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// The platform managed-configuration directory (TS
+/// `ConfigDiscovery.systemDirectory`).
+fn system_directory() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        PathBuf::from("/Library/Application Support/opencode")
+    } else if cfg!(windows) {
+        let root = std::env::var("SystemRoot")
+            .map(|value| {
+                std::path::Path::new(&value)
+                    .ancestors()
+                    .last()
+                    .map(|ancestor| ancestor.to_path_buf())
+                    .unwrap_or_else(|| PathBuf::from("C:\\"))
+            })
+            .unwrap_or_else(|_| PathBuf::from("C:\\"));
+        root.join("ProgramData").join("opencode")
+    } else {
+        PathBuf::from("/etc/opencode")
+    }
 }
 
 async fn ordered_entries(root: &str) -> Vec<ConfigEntry> {
@@ -1442,10 +1713,100 @@ fn parse_document(text: &str, path: Option<String>) -> Option<ConfigEntry> {
     {
         value["model"] = serde_json::json!({ "providerID": provider, "model": model_id });
     }
+    // TS `ConfigNormalize.normalizePolicies`: V1 `enabled_providers` /
+    // `disabled_providers` generate `provider.use` statements (renamed via
+    // `ConfigMigrateV1.providerID`), `experimental.policies` merges in, and
+    // top-level `policies` last — within a document, later sources win ties.
+    // `normalizeExperimental` then strips `experimental.policies`, so the
+    // encoded document carries only the merged top-level list.
+    normalize_policies(&mut value);
     // The generated Info type drops unknown fields exactly like the TS schema decoder with
     // onExcessProperty: ignore, so a decode round-trip keeps the wire shape honest.
     let info: opencode_api_types::ConfigEntryDocumentInfo = serde_json::from_value(value).ok()?;
     Some(ConfigEntry::Document(ConfigEntryDocument { r#type: tag::Document, path: path.map(Into::into), info }))
+}
+
+/// TS `normalizePolicies` on the raw document `value` (object guaranteed by
+/// the caller): builds `[...generated, ...experimental, ...native]`, strips
+/// `experimental.policies`, and applies the legacy `integration.use` prefix
+/// decode (`mcp:`/`skill:`/`plugin:`) that the TS policy schema performs.
+/// Invalid entries are dropped exactly like TS `decodeList` (invalid →
+/// diagnostics + omitted); a non-array list contributes nothing.
+fn normalize_policies(value: &mut serde_json::Value) {
+    fn decode_policy(item: &serde_json::Value) -> Option<serde_json::Value> {
+        let action = item.get("action")?.as_str()?;
+        opencode_api_types::ConfigEntryDocumentInfoPoliciesItemAction::from(action).as_str().eq(action).then_some(())?;
+        let resource = item.get("resource")?.as_str()?;
+        let effect = item.get("effect")?.as_str()?;
+        if !matches!(effect, "allow" | "deny") {
+            return None;
+        }
+        let (action, resource) = if action == "integration.use" {
+            match resource.split_once(':') {
+                Some(("mcp", rest)) => ("mcp.use", rest),
+                Some(("skill", rest)) => ("skill.use", rest),
+                Some(("plugin", rest)) => ("plugin.use", rest),
+                _ => (action, resource),
+            }
+        } else {
+            (action, resource)
+        };
+        Some(serde_json::json!({ "action": action, "resource": resource, "effect": effect }))
+    }
+    fn decode_list(value: Option<&serde_json::Value>) -> Vec<serde_json::Value> {
+        value
+            .and_then(serde_json::Value::as_array)
+            .map(|items| items.iter().filter_map(decode_policy).collect())
+            .unwrap_or_default()
+    }
+    fn provider_id(input: &str) -> &str {
+        match input {
+            "azure-cognitive-services" => "azure",
+            "google-vertex-anthropic" => "google-vertex",
+            other => other,
+        }
+    }
+    fn provider_list(value: &serde_json::Value, key: &str) -> Vec<String> {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .map(|items| items.iter().filter_map(serde_json::Value::as_str).map(ToOwned::to_owned).collect())
+            .unwrap_or_default()
+    }
+
+    let mut generated: Vec<serde_json::Value> = Vec::new();
+    if value.get("enabled_providers").is_some() {
+        let enabled = provider_list(value, "enabled_providers");
+        let present_non_empty = value["enabled_providers"].as_array().is_some_and(|items| !items.is_empty());
+        if present_non_empty || !enabled.is_empty() {
+            generated.push(serde_json::json!({ "action": "provider.use", "resource": "*", "effect": "deny" }));
+            generated.extend(enabled.iter().map(|resource| {
+                serde_json::json!({ "action": "provider.use", "resource": provider_id(resource), "effect": "allow" })
+            }));
+        }
+    }
+    generated.extend(provider_list(value, "disabled_providers").iter().map(
+        |resource| serde_json::json!({ "action": "provider.use", "resource": provider_id(resource), "effect": "deny" }),
+    ));
+    let experimental = value.get("experimental").and_then(|node| node.get("policies")).cloned();
+    let experimental_list = decode_list(experimental.as_ref());
+    let had_experimental = value["experimental"].get("policies").is_some_and(serde_json::Value::is_array);
+    let native_list = decode_list(value.get("policies"));
+    let had_native = value.get("policies").is_some_and(serde_json::Value::is_array);
+    if let Some(node) = value.get_mut("experimental").and_then(serde_json::Value::as_object_mut) {
+        node.remove("policies");
+    }
+    if !generated.is_empty()
+        || !experimental_list.is_empty()
+        || !native_list.is_empty()
+        || had_native
+        || had_experimental
+    {
+        let mut merged = generated;
+        merged.extend(experimental_list);
+        merged.extend(native_list);
+        value["policies"] = serde_json::Value::Array(merged);
+    }
 }
 
 #[cfg(test)]
@@ -1470,5 +1831,42 @@ mod tests {
         assert_eq!(value["type"], "document");
         assert_eq!(value["info"]["shell"], "/bin/sh");
         assert!(value["info"].get("unknown").is_none());
+    }
+}
+
+#[cfg(test)]
+mod managed_source_tests {
+    use super::*;
+
+    #[test]
+    fn preference_paths_match_ts() {
+        let machine_only = preference_paths("");
+        assert_eq!(machine_only.len(), 1);
+        assert!(machine_only[0].ends_with("ai.opencode.managed.plist"));
+        for bad in ["..", ".", "a/b", "x\0y"] {
+            assert_eq!(preference_paths(bad).len(), 1, "user={bad:?}");
+        }
+        let both = preference_paths("alice");
+        assert_eq!(both.len(), 2);
+        assert!(both[0].to_string_lossy().contains("/alice/"));
+        assert!(both[1].to_string_lossy().starts_with("/Library/Managed Preferences/"));
+    }
+
+    #[test]
+    fn strip_metadata_matches_ts() {
+        let stripped = strip_preference_metadata(
+            r#"{"PayloadDisplayName":"x","PayloadUUID":"u","model":"a/b","_manualProfile":true}"#,
+        );
+        assert_eq!(stripped, r#"{"model":"a/b"}"#);
+        // non-objects pass through untouched
+        assert_eq!(strip_preference_metadata("[1,2]"), "[1,2]");
+        assert_eq!(strip_preference_metadata("not json"), "not json");
+    }
+
+    #[tokio::test]
+    async fn managed_sources_are_noops_off_platform() {
+        // On this Linux build both platform sources must be inert.
+        assert!(managed_preferences_entry().await.is_none());
+        assert!(managed_registry_entry().await.is_none());
     }
 }

@@ -378,6 +378,14 @@ export const isRetryable = (error: unknown): boolean => error instanceof AIError
 export const isContextOverflow = (error: unknown): boolean =>
   error instanceof AIError && error.reason._tag === "ContextOverflow"
 
+/** Whether `error` is an `AIError` for a request body over the provider's byte size limit. */
+export const isPayloadTooLarge = (error: unknown): boolean =>
+  error instanceof AIError && error.reason._tag === "PayloadTooLarge"
+
+/** Whether `error` is an `AIError` for too many media attachments in the request. */
+export const isMediaLimit = (error: unknown): boolean =>
+  error instanceof AIError && error.reason._tag === "MediaLimit"
+
 /**
  * A copy of `reason` with its `body` or `http` replaced. A failure the provider reported reads its code from them when
  * it has none.

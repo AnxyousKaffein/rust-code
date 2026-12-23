@@ -15,6 +15,213 @@ use super::machine;
 use super::pty;
 use super::session_store::Store;
 
+/// One ordered binary-message carrier for a machine link (TS
+/// `Link.Carrier`): the WebSocket route and the Iroh QUIC stream both
+/// carry the same Noise_XX handshake and framed messages, differing
+/// only in how a message is delimited on the wire. `describe` mirrors
+/// TS: the transport description read at list time.
+pub(super) trait LinkCarrier: Sized + Send {
+    type ReadHalf: LinkReadHalf + Send + 'static;
+    type WriteHalf: LinkWriteHalf + Send + 'static;
+
+    fn describe(&self) -> Option<serde_json::Value>;
+    fn describe_transport(&self) -> Option<opencode_api_types::MachineTransport> {
+        let value = self.describe()?;
+        serde_json::from_value(value).ok()
+    }
+    fn split(self) -> (Self::ReadHalf, Self::WriteHalf);
+}
+
+/// Reading half of a link carrier: ordered binary messages.
+pub(super) trait LinkReadHalf: Unpin {
+    fn next_message(&mut self) -> impl std::future::Future<Output = Option<Vec<u8>>> + Send;
+}
+
+/// Writing half of a link carrier: ordered binary messages.
+pub(super) trait LinkWriteHalf: Unpin {
+    fn write_message(&mut self, message: &[u8]) -> impl std::future::Future<Output = Result<(), ()>> + Send;
+}
+
+/// WebSocket carrier: binary frames (opcode 2), ping skipped, any
+/// other frame ends the carrier (TS: a text message ends it).
+pub(super) struct WsCarrier {
+    socket: TcpStream,
+    pending: Vec<u8>,
+}
+
+impl WsCarrier {
+    pub(super) fn new(socket: TcpStream, pending: Vec<u8>) -> Self {
+        Self { socket, pending }
+    }
+}
+
+pub(super) struct WsReadHalf {
+    read: tokio::io::ReadHalf<TcpStream>,
+    pending: Vec<u8>,
+}
+
+pub(super) struct WsWriteHalf {
+    write: tokio::io::WriteHalf<TcpStream>,
+}
+
+impl LinkReadHalf for WsReadHalf {
+    async fn next_message(&mut self) -> Option<Vec<u8>> {
+        next_binary(&mut self.read, &mut self.pending).await
+    }
+}
+
+impl LinkWriteHalf for WsWriteHalf {
+    async fn write_message(&mut self, message: &[u8]) -> Result<(), ()> {
+        self.write.write_all(&frame(2, message)).await.map_err(|_| ())
+    }
+}
+
+impl LinkCarrier for WsCarrier {
+    type ReadHalf = WsReadHalf;
+    type WriteHalf = WsWriteHalf;
+
+    fn describe(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!({ "type": "websocket" }))
+    }
+
+    fn split(self) -> (WsReadHalf, WsWriteHalf) {
+        let (read, write) = tokio::io::split(self.socket);
+        (WsReadHalf { read, pending: self.pending }, WsWriteHalf { write })
+    }
+}
+
+/// Iroh QUIC carrier (TS `Iroh.carrier`): each message the WebSocket
+/// route carries as one binary message is a 2-byte big-endian length
+/// plus its bytes on one bidirectional stream. Reads ask the stream
+/// for the next chunk and reassemble across partial reads, holding
+/// back at most one extra message (TS `held`/`offset`/`end`).
+#[cfg(feature = "native-stdio-preview")]
+pub(super) struct IrohCarrier {
+    send: iroh::endpoint::SendStream,
+    recv: iroh::endpoint::RecvStream,
+    connection: iroh::endpoint::Connection,
+}
+
+#[cfg(feature = "native-stdio-preview")]
+pub(super) struct IrohReadHalf {
+    recv: iroh::endpoint::RecvStream,
+    held: Vec<u8>,
+    offset: usize,
+    end: usize,
+}
+
+#[cfg(feature = "native-stdio-preview")]
+pub(super) struct IrohWriteHalf {
+    send: iroh::endpoint::SendStream,
+}
+
+#[cfg(feature = "native-stdio-preview")]
+impl IrohReadHalf {
+    async fn fill(&mut self, need: usize) -> Option<()> {
+        while self.end - self.offset < need {
+            let mut buf = vec![0u8; 64 * 1024];
+            let read = self.recv.read(&mut buf).await.ok()??;
+            if read == 0 {
+                return None;
+            }
+            buf.truncate(read);
+            if self.held.len() - self.end < buf.len() {
+                let needed = (self.end - self.offset + buf.len()).max(need);
+                let mut next = vec![0u8; needed.max(self.held.len())];
+                next[..self.end - self.offset].copy_from_slice(&self.held[self.offset..self.end]);
+                self.held = next;
+                self.end -= self.offset;
+                self.offset = 0;
+            }
+            self.held[self.end..self.end + buf.len()].copy_from_slice(&buf);
+            self.end += buf.len();
+        }
+        Some(())
+    }
+}
+
+#[cfg(feature = "native-stdio-preview")]
+impl LinkReadHalf for IrohReadHalf {
+    async fn next_message(&mut self) -> Option<Vec<u8>> {
+        self.fill(2).await?;
+        let len = u16::from_be_bytes([self.held[self.offset], self.held[self.offset + 1]]) as usize;
+        self.fill(2 + len).await?;
+        let message = self.held[self.offset + 2..self.offset + 2 + len].to_vec();
+        self.offset += 2 + len;
+        if self.offset == self.end {
+            self.offset = 0;
+            self.end = 0;
+        }
+        Some(message)
+    }
+}
+
+#[cfg(feature = "native-stdio-preview")]
+impl LinkWriteHalf for IrohWriteHalf {
+    async fn write_message(&mut self, message: &[u8]) -> Result<(), ()> {
+        if message.len() > u16::MAX as usize {
+            return Err(());
+        }
+        let mut framed = Vec::with_capacity(message.len() + 2);
+        framed.extend_from_slice(&(message.len() as u16).to_be_bytes());
+        framed.extend_from_slice(message);
+        self.send.write_all(&framed).await.map_err(|_| ())
+    }
+}
+
+#[cfg(feature = "native-stdio-preview")]
+impl IrohCarrier {
+    pub(super) fn new(
+        send: iroh::endpoint::SendStream,
+        recv: iroh::endpoint::RecvStream,
+        connection: iroh::endpoint::Connection,
+    ) -> Self {
+        Self { send, recv, connection }
+    }
+}
+
+#[cfg(feature = "native-stdio-preview")]
+fn readings_route(relayed: bool, rtt_micros: u64) -> Option<opencode_api_types::MachineTransportIrohRoute> {
+    Some(opencode_api_types::MachineTransportIrohRoute {
+        path: if relayed {
+            opencode_api_types::MachineTransportIrohRoutePath::Relayed
+        } else {
+            opencode_api_types::MachineTransportIrohRoutePath::Direct
+        },
+        rtt: rtt_micros as f64 / 1000.0,
+    })
+}
+
+impl LinkCarrier for IrohCarrier {
+    type ReadHalf = IrohReadHalf;
+    type WriteHalf = IrohWriteHalf;
+
+    fn describe(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!({ "type": "iroh" }))
+    }
+
+    fn split(self) -> (IrohReadHalf, IrohWriteHalf) {
+        (IrohReadHalf { recv: self.recv, held: Vec::new(), offset: 0, end: 0 }, IrohWriteHalf { send: self.send })
+    }
+
+    fn describe_transport(&self) -> Option<opencode_api_types::MachineTransport> {
+        // TS: selected path if any, else direct before relayed, then
+        // lowest RTT. No path yet means a bare iroh description.
+        let paths = self.connection.paths();
+        let entries: Vec<(bool, bool, u64)> =
+            paths.iter().map(|p| (p.is_selected(), p.is_relay(), p.rtt().as_micros() as u64)).collect();
+        let chosen = entries
+            .iter()
+            .find(|(selected, _, _)| *selected)
+            .or_else(|| entries.iter().min_by_key(|(_, relay, rtt)| (*relay as u8, *rtt)));
+        let route = chosen.and_then(|(_, relay, rtt)| readings_route(*relay, *rtt));
+        Some(opencode_api_types::MachineTransport::Iroh(opencode_api_types::MachineTransportIroh {
+            r#type: opencode_api_types::tag::Iroh,
+            route,
+        }))
+    }
+}
+
 const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const REPLAY_CHUNK: usize = 64 * 1024;
 
@@ -353,23 +560,170 @@ async fn serve_machine_link(mut socket: TcpStream, head: &str, store: &Store) ->
         return Ok(());
     }
     // Whole responder inside the 10s deadline (TS `Link.serve` timeout).
-    let outcome =
-        tokio::time::timeout(std::time::Duration::from_secs(10), machine_link_responder(socket, &mut pending, store))
-            .await;
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        machine_link_responder(WsCarrier::new(socket, pending), store),
+    )
+    .await;
     match outcome {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(mut socket)) => {
+        Ok(Err(mut write_half)) => {
             // Refused: bare policy close, nothing more.
-            let _ = socket.write_all(&frame(8, &1008u16.to_be_bytes())).await;
+            let _ = write_half.write.write_all(&frame(8, &1008u16.to_be_bytes())).await;
             Ok(())
         }
         Err(_) => Ok(()),
     }
 }
 
-/// The Noise_XX responder + hello gate. `Err(())` = refused (bare 1008);
-/// `Ok(())` = link served until the peer closed it.
-async fn machine_link_responder(mut socket: TcpStream, pending: &mut Vec<u8>, store: &Store) -> Result<(), TcpStream> {
+/// Shared state of the one iroh bind per process (TS
+/// `Effect.cached` in `MachineHandler`): whether it bound, and the
+/// custom relays it carries into join strings (`None` = n0 defaults).
+#[cfg(feature = "native-stdio-preview")]
+static IROH_STATE: std::sync::OnceLock<std::sync::Mutex<Option<Option<Vec<String>>>>> = std::sync::OnceLock::new();
+
+#[cfg(feature = "native-stdio-preview")]
+fn iroh_state() -> &'static std::sync::Mutex<Option<Option<Vec<String>>>> {
+    IROH_STATE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// Whether the iroh endpoint bound, and its custom relays if any
+/// (`Some(None)` bound with n0 defaults, `Some(Some(urls))` custom,
+/// `None` not bound). Read by machine `add` for the join `reach`.
+#[cfg(feature = "native-stdio-preview")]
+pub(super) fn iroh_bound_relays() -> Option<Option<Vec<String>>> {
+    iroh_state().lock().ok().and_then(|guard| guard.clone())
+}
+
+/// Waits (bounded) for the shared bind to land, like TS `add` yielding
+/// the cached `iroh` effect. The eager spawn at serve start races the
+/// first `add`; without the wait a cold N0 bind would be missed.
+#[cfg(feature = "native-stdio-preview")]
+pub(super) async fn await_iroh_bound() -> Option<Option<Vec<String>>> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        if let Some(value) = iroh_bound_relays() {
+            return Some(value);
+        }
+        if std::time::Instant::now() >= deadline {
+            return iroh_bound_relays();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+#[cfg(feature = "native-stdio-preview")]
+fn set_iroh_bound(relays: Option<Vec<String>>) {
+    if let Ok(mut guard) = iroh_state().lock() {
+        *guard = Some(relays);
+    }
+}
+
+/// Machine Iroh endpoint (TS `Iroh.listen`): binds the home endpoint
+/// (endpoint id = the join strings' `home` key) with ALPN
+/// `opencode-link/1` and serves every link that arrives on it through
+/// the same responder as the WebSocket route. Preset by
+/// `experimental.machine_relays`: unset -> N0 (public relays +
+/// pkarr DNS lookup, so workers resolve the endpoint id); `false` or
+/// empty -> N0DisableRelay (direct UDP only, lookup still on);
+/// a list -> N0 with `RelayMode::custom` over exactly those URLs
+/// (an unparsable list falls back to no-custom, like TS's
+/// config-read failure default). The loopback test bind
+/// (`OPENCODE_IROH_LOOPBACK=1`, TS `Testing.offline`) stays Minimal.
+/// A bind failure leaves WebSocket-only service, exactly like TS
+/// without its binding.
+#[cfg(feature = "native-stdio-preview")]
+pub(super) async fn serve_iroh_endpoint(store: Store) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use iroh::{RelayMode, SecretKey, endpoint::presets};
+
+    let seed =
+        machine::home_seed().map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.to_string().into() })?;
+    let loopback = std::env::var_os("OPENCODE_IROH_LOOPBACK").is_some_and(|v| v == "1");
+    let configured = if loopback { None } else { machine::machine_relays().await };
+    let (mut builder, bound_relays) = if loopback {
+        (
+            iroh::Endpoint::builder(presets::Minimal)
+                .secret_key(SecretKey::from_bytes(&seed))
+                .alpns(vec![b"opencode-link/1".to_vec()]),
+            None,
+        )
+    } else {
+        match &configured {
+            Some(Some(urls)) => {
+                let relays: Vec<iroh::RelayUrl> = urls.iter().filter_map(|u| u.parse().ok()).collect();
+                let effective = if relays.is_empty() { None } else { Some(urls.clone()) };
+                (
+                    iroh::Endpoint::builder(presets::N0)
+                        .secret_key(SecretKey::from_bytes(&seed))
+                        .alpns(vec![b"opencode-link/1".to_vec()])
+                        .relay_mode(RelayMode::custom(relays)),
+                    effective,
+                )
+            }
+            Some(None) => (
+                iroh::Endpoint::builder(presets::N0DisableRelay)
+                    .secret_key(SecretKey::from_bytes(&seed))
+                    .alpns(vec![b"opencode-link/1".to_vec()]),
+                None,
+            ),
+            None => (
+                iroh::Endpoint::builder(presets::N0)
+                    .secret_key(SecretKey::from_bytes(&seed))
+                    .alpns(vec![b"opencode-link/1".to_vec()]),
+                None,
+            ),
+        }
+    };
+    if loopback {
+        builder = builder.bind_addr("127.0.0.1:0")?;
+    }
+    let endpoint = builder.bind().await?;
+    set_iroh_bound(bound_relays);
+    if loopback {
+        eprintln!("opencode-iroh-endpoint: {:?}", endpoint.addr());
+    }
+    let handshakes = std::sync::Arc::new(tokio::sync::Semaphore::new(32));
+    loop {
+        let Some(incoming) = endpoint.accept().await else { break };
+        let Ok(permit) = handshakes.clone().try_acquire_owned() else {
+            incoming.refuse();
+            continue;
+        };
+        let store = store.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let accepting = match incoming.accept() {
+                Ok(accepting) => accepting,
+                Err(_) => return,
+            };
+            let connection = match tokio::time::timeout(std::time::Duration::from_secs(10), accepting).await {
+                Ok(Ok(connection)) => connection,
+                _ => return,
+            };
+            let (send, recv) =
+                match tokio::time::timeout(std::time::Duration::from_secs(10), connection.accept_bi()).await {
+                    Ok(Ok(pair)) => pair,
+                    _ => return,
+                };
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                machine_link_responder(IrohCarrier::new(send, recv, connection), &store),
+            )
+            .await;
+        });
+    }
+    Ok(())
+}
+
+/// The Noise_XX responder + hello gate over any link carrier.
+/// `Err(())` = refused (the WS layer writes its bare 1008 close;
+/// other carriers just drop); `Ok(())` = link served until close.
+async fn machine_link_responder<C: LinkCarrier>(carrier: C, store: &Store) -> Result<(), C::WriteHalf> {
+    // TS reads the description at list time; capture it from the
+    // carrier before splitting (QUIC paths may still settle after,
+    // the value mirrors the connection at hello time).
+    let connection = carrier.describe_transport();
+    let (mut read_half, mut write_half) = carrier.split();
     use super::machine::noise::{Handshake, Transport, generate_key_pair};
 
     const PROLOGUE: &[u8] = b"opencode-link-v1";
@@ -384,21 +738,21 @@ async fn machine_link_responder(mut socket: TcpStream, pending: &mut Vec<u8>, st
 
     let home_public = match machine::home_public_key() {
         Ok(key) => key,
-        Err(_) => return Err(socket),
+        Err(_) => return Err(write_half),
     };
     let local = generate_key_pair();
     let local_public = local.public;
     let mut noise = Handshake::new(false, PROLOGUE, local, None);
 
     // Message 1: exactly 32 bytes, else refused (TS `receive`).
-    let Some(msg1) = next_binary(&mut socket, pending).await else { return Err(socket) };
+    let Some(msg1) = read_half.next_message().await else { return Err(write_half) };
     if msg1.len() != FIRST {
-        return Err(socket);
+        return Err(write_half);
     }
     if noise.read(&msg1).is_err() {
-        return Err(socket);
+        return Err(write_half);
     }
-    let Some(h1) = noise.hash() else { return Err(socket) };
+    let Some(h1) = noise.hash() else { return Err(write_half) };
 
     // Message 2: e, s, { home key || sign(HOME || local static || h1) }.
     let mut signed_home = Vec::with_capacity(HOME.len() + KEY + 32);
@@ -407,36 +761,36 @@ async fn machine_link_responder(mut socket: TcpStream, pending: &mut Vec<u8>, st
     signed_home.extend_from_slice(&h1);
     let signature = match machine::sign_home_identity(&signed_home) {
         Ok(signature) => signature,
-        Err(_) => return Err(socket),
+        Err(_) => return Err(write_half),
     };
     let mut payload2 = Vec::with_capacity(KEY + SIGNATURE);
     payload2.extend_from_slice(&home_public);
     payload2.extend_from_slice(&signature);
     let msg2 = match noise.write(&payload2) {
         Ok(message) => message,
-        Err(_) => return Err(socket),
+        Err(_) => return Err(write_half),
     };
     if msg2.len() != SECOND {
-        return Err(socket);
+        return Err(write_half);
     }
-    if socket.write_all(&frame(2, &msg2)).await.is_err() {
-        return Err(socket);
+    if write_half.write_message(&msg2).await.is_err() {
+        return Err(write_half);
     }
-    let Some(h2) = noise.hash() else { return Err(socket) };
+    let Some(h2) = noise.hash() else { return Err(write_half) };
 
     // Message 3: s, { worker key || sign(MACHINE || remote static || h2) || flag || secret }.
-    let Some(msg3) = next_binary(&mut socket, pending).await else { return Err(socket) };
+    let Some(msg3) = read_half.next_message().await else { return Err(write_half) };
     if msg3.len() != THIRD {
-        return Err(socket);
+        return Err(write_half);
     }
     let payload3 = match noise.read(&msg3) {
         Ok(payload) => payload,
-        Err(_) => return Err(socket),
+        Err(_) => return Err(write_half),
     };
     if payload3.len() != KEY + SIGNATURE + 1 + KEY {
-        return Err(socket);
+        return Err(write_half);
     }
-    let Some(remote_static) = noise.remote_static() else { return Err(socket) };
+    let Some(remote_static) = noise.remote_static() else { return Err(write_half) };
     let worker_key = &payload3[..KEY];
     let worker_signature = &payload3[KEY..KEY + SIGNATURE];
     let flag = payload3[KEY + SIGNATURE];
@@ -446,45 +800,45 @@ async fn machine_link_responder(mut socket: TcpStream, pending: &mut Vec<u8>, st
     signed_worker.extend_from_slice(&remote_static);
     signed_worker.extend_from_slice(&h2);
     if !machine::verify_worker_signature(worker_key, &signed_worker, worker_signature) {
-        return Err(socket);
+        return Err(write_half);
     }
     if flag > 1 || (flag == 0 && !secret.iter().all(|byte| *byte == 0)) {
-        return Err(socket);
+        return Err(write_half);
     }
     let key_b64 = machine::worker_key_b64(worker_key);
     let machine_id = match store.machine_identify(&key_b64).await {
         Ok(Some(id)) => id,
         Ok(None) => {
             if flag != 1 {
-                return Err(socket);
+                return Err(write_half);
             }
             let digest = machine::secret_digest(secret);
             let now = opencode_util::time::now_ms() as i64;
             match store.machine_join(&digest, &key_b64, now).await {
                 Ok(Some(id)) => id,
-                _ => return Err(socket),
+                _ => return Err(write_half),
             }
         }
-        Err(_) => return Err(socket),
+        Err(_) => return Err(write_half),
     };
     let transport: Transport = match noise.split(REKEY_INTERVAL) {
         Ok(transport) => transport,
-        Err(_) => return Err(socket),
+        Err(_) => return Err(write_half),
     };
     let mut send = transport.send;
     let mut receive = transport.receive;
     let welcome = machine::welcome_name(&machine_id);
     let welcome_cipher = match send.encrypt(welcome.as_bytes()) {
         Ok(cipher) => cipher,
-        Err(_) => return Err(socket),
+        Err(_) => return Err(write_half),
     };
-    if socket.write_all(&frame(2, &welcome_cipher)).await.is_err() {
-        return Err(socket);
+    if write_half.write_message(&welcome_cipher).await.is_err() {
+        return Err(write_half);
     }
 
     // First framed message must be the hello (TS serveWith).
-    let Some(first) = read_framed_message(&mut socket, pending, &mut receive).await else {
-        return Err(socket);
+    let Some(first) = read_framed_message_carrier(&mut read_half, &mut receive).await else {
+        return Err(write_half);
     };
     let hello = Hello::parse(&first);
     match hello {
@@ -496,13 +850,14 @@ async fn machine_link_responder(mut socket: TcpStream, pending: &mut Vec<u8>, st
                     arch: parsed.arch.clone(),
                     version: parsed.version.clone(),
                     home: parsed.home.clone(),
+                    connection: connection.clone(),
                 },
             )
             .await;
             if parsed.protocol == 4 {
-                serve_mux_link(socket, pending, &machine_id, send, &mut receive).await;
+                serve_mux_link(read_half, write_half, &machine_id, send, &mut receive).await;
             } else {
-                drain_until_close(socket, pending, &machine_id, send, &mut receive).await;
+                drain_until_close(read_half, write_half, &machine_id, send, &mut receive).await;
             }
             machine::record_disconnected(&machine_id).await;
             Ok(())
@@ -519,12 +874,12 @@ async fn machine_link_responder(mut socket: TcpStream, pending: &mut Vec<u8>, st
             if worker < 3 {
                 refused["recommendedVersion"] = serde_json::json!("0.2.0");
             }
-            let _ = write_framed_message(&mut socket, &mut send, refused.to_string().as_bytes()).await;
-            Err(socket)
+            let _ = write_framed_message_carrier(&mut write_half, &mut send, refused.to_string().as_bytes()).await;
+            Err(write_half)
         }
         HelloOutcome::Unreadable => {
             machine::record_refused(&machine_id, machine::refusal_protocol_error()).await;
-            Err(socket)
+            Err(write_half)
         }
     }
 }
@@ -604,18 +959,18 @@ async fn next_binary<R: tokio::io::AsyncRead + Unpin>(socket: &mut R, pending: &
     }
 }
 
-/// TS `Frames.read`: de-frame one application message (tag 0 final / 1 more
-/// with a full 65,518-byte piece, 160 MiB cap).
-async fn read_framed_message<R: tokio::io::AsyncRead + Unpin>(
-    socket: &mut R,
-    pending: &mut Vec<u8>,
+/// TS `Frames.read` over a link carrier: de-frame one application
+/// message (tag 0 final / 1 more with a full 65,518-byte piece,
+/// 160 MiB cap). Identical piece rules on every carrier.
+async fn read_framed_message_carrier<R: LinkReadHalf + Unpin>(
+    carrier: &mut R,
     receive: &mut super::machine::noise::TransportCipher,
 ) -> Option<Vec<u8>> {
     const PIECE: usize = 65_535 - 16 - 1;
     const MAX_MESSAGE: usize = 160 * 1024 * 1024;
     let mut pieces: Vec<u8> = Vec::new();
     loop {
-        let ciphertext = next_binary(socket, pending).await?;
+        let ciphertext = carrier.next_message().await?;
         let frame = receive.decrypt(&ciphertext).ok()?;
         let (&tag, piece) = frame.split_first()?;
         if tag != 0 && (tag != 1 || frame.len() != PIECE + 1) {
@@ -631,9 +986,9 @@ async fn read_framed_message<R: tokio::io::AsyncRead + Unpin>(
     }
 }
 
-/// TS `Frames.write` for one small message (hello-refused).
-async fn write_framed_message<W: tokio::io::AsyncWrite + Unpin>(
-    socket: &mut W,
+/// TS `Frames.write` over a link carrier, for one application message.
+async fn write_framed_message_carrier<W: LinkWriteHalf + Unpin>(
+    carrier: &mut W,
     send: &mut super::machine::noise::TransportCipher,
     message: &[u8],
 ) -> Result<(), ()> {
@@ -651,7 +1006,7 @@ async fn write_framed_message<W: tokio::io::AsyncWrite + Unpin>(
         plain.push(if start + PIECE >= message.len() { 0 } else { 1 });
         plain.extend_from_slice(piece);
         let cipher = send.encrypt(&plain).map_err(|_| ())?;
-        socket.write_all(&frame(2, &cipher)).await.map_err(|_| ())?;
+        carrier.write_message(&cipher).await?;
     }
     Ok(())
 }
@@ -661,44 +1016,36 @@ async fn write_framed_message<W: tokio::io::AsyncWrite + Unpin>(
 /// pending RPCs by `req` (first `update` replies today; other worker
 /// messages are dropped until their handlers land). Protocol-4 mux is a
 /// later slice; frames on such a link are drained the same way for now.
-async fn drain_until_close(
-    socket: TcpStream,
-    pending: &mut Vec<u8>,
+async fn drain_until_close<R: LinkReadHalf + Unpin + Send + 'static, W: LinkWriteHalf + Unpin + Send + 'static>(
+    mut read_half: R,
+    mut write_half: W,
     machine_id: &str,
     send: super::machine::noise::TransportCipher,
     receive: &mut super::machine::noise::TransportCipher,
 ) {
     let (outbox_tx, mut outbox_rx) = tokio::sync::mpsc::unbounded_channel::<machine::Outbound>();
     machine::register_link(machine_id, false, outbox_tx).await;
-    let (mut read_half, mut write_half) = tokio::io::split(socket);
     let writer = tokio::spawn(async move {
         let mut send = send;
         while let Some(outbound) = outbox_rx.recv().await {
             let machine::Outbound::Control(message) = outbound else { continue };
-            if write_framed_message(&mut write_half, &mut send, &message).await.is_err() {
+            if write_framed_message_carrier(&mut write_half, &mut send, &message).await.is_err() {
                 break;
             }
         }
     });
-    while let Some(bytes) = read_framed_message(&mut read_half, pending, receive).await {
+    while let Some(bytes) = read_framed_message_carrier(&mut read_half, receive).await {
         if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
             machine::deliver_rpc(machine_id, value).await;
         }
     }
     writer.abort();
     machine::unregister_link(machine_id).await;
-    let _ = &mut read_half;
 }
 
-/// Serve a protocol-4 (`mux-v1`) link as home (TS `Link.serve` →
-/// `Mux.open(role: "home")` subset): SETTINGS first, then channel 1 carries
-/// the same JSON RPCs as wire-v3 (today: `update` replies) with receiver
-/// credit flow control and WindowUpdates. Dynamic channels (bulk) are a
-/// later slice; inbound frames of other kinds close the demux like TS
-/// readers failing (bad frame) except Settings/WindowUpdate bookkeeping.
-async fn serve_mux_link(
-    socket: TcpStream,
-    pending: &mut Vec<u8>,
+async fn serve_mux_link<R: LinkReadHalf + Unpin, W: LinkWriteHalf + Unpin>(
+    mut read_half: R,
+    mut write_half: W,
     machine_id: &str,
     send: super::machine::noise::TransportCipher,
     receive: &mut super::machine::noise::TransportCipher,
@@ -707,7 +1054,6 @@ async fn serve_mux_link(
 
     let (outbox_tx, mut outbox_rx) = tokio::sync::mpsc::unbounded_channel::<machine::Outbound>();
     machine::register_link(machine_id, true, outbox_tx).await;
-    let (mut read_half, mut write_half) = tokio::io::split(socket);
 
     // SETTINGS goes out immediately (tier0), before anything else.
     let settings = serde_json::json!({
@@ -729,7 +1075,7 @@ async fn serve_mux_link(
     };
     match send_cipher.encrypt(&settings_frame) {
         Ok(cipher) => {
-            if write_half.write_all(&frame(2, &cipher)).await.is_err() {
+            if write_half.write_message(&cipher).await.is_err() {
                 machine::unregister_link(machine_id).await;
                 return;
             }
@@ -780,7 +1126,7 @@ async fn serve_mux_link(
             };
             match send_cipher.encrypt(&plaintext) {
                 Ok(cipher) => {
-                    if write_half.write_all(&frame(2, &cipher)).await.is_err() {
+                    if write_half.write_message(&cipher).await.is_err() {
                         writer_done = true;
                         break;
                     }
@@ -809,7 +1155,7 @@ async fn serve_mux_link(
                         // Tier0/tier3 frame (OPEN, bulk DATA, RESET…): write now.
                         match send_cipher.encrypt(&bytes) {
                             Ok(cipher) => {
-                                if write_half.write_all(&frame(2, &cipher)).await.is_err() {
+                                if write_half.write_message(&cipher).await.is_err() {
                                     break;
                                 }
                             }
@@ -820,7 +1166,7 @@ async fn serve_mux_link(
                     None => break,
                 }
             }
-            bytes = next_binary(&mut read_half, pending) => bytes,
+            bytes = read_half.next_message() => bytes,
         };
         let ciphertext = match received {
             Some(bytes) => bytes,
@@ -918,7 +1264,7 @@ async fn serve_mux_link(
                             mux::encode(&mux::Frame::WindowUpdate { channel_id: mux::CONTROL_CHANNEL, increment: inc })
                             && let Ok(cipher) = send_cipher.encrypt(&wbytes)
                         {
-                            let _ = write_half.write_all(&frame(2, &cipher)).await;
+                            let _ = write_half.write_message(&cipher).await;
                         }
                     }
                 } else if pending_in.is_empty() {

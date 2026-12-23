@@ -1,13 +1,16 @@
 //! The preview owns a separate SQLite database. It does not migrate a user database.
 
 use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::Arc;
 
 use opencode_api_types::{
-    Project, SessionInboxDelivery, SessionInboxSynthetic, SessionInboxUser, SessionInfo, SessionInfoOutcome,
-    SessionMessageInfo, SessionMessageSynthetic, SessionMessageUser,
+    ModelRef, Project, SessionInboxCompaction, SessionInboxDelivery, SessionInboxSynthetic, SessionInboxUser,
+    SessionInfo, SessionInfoOutcome, SessionMessageCompaction, SessionMessageCompactionCompleted,
+    SessionMessageCompactionFailed, SessionMessageCompactionRunning, SessionMessageCompactionRunningReason,
+    SessionMessageInfo, SessionMessageSynthetic, SessionMessageUser, SessionStructuredError,
 };
 use opencode_util::{bail, error, time::now_ms};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
@@ -257,13 +260,50 @@ pub(super) struct SessionPatch {
     pub model: Option<opencode_api_types::ModelRef>,
 }
 
+/// Creates `directory` (and parents) with private permissions on Unix.
+fn create_private_dir(directory: &std::path::Path) -> error::Result<()> {
+    #[cfg(unix)]
+    {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(directory)?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(directory)?;
+    }
+    Ok(())
+}
+
+/// Creates `path` as a new private file (mode 0600 on Unix).
+fn create_private_file(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).map(|_| ())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::OpenOptions::new().write(true).create_new(true).open(path).map(|_| ())
+    }
+}
+
+/// Whether an existing file's permissions are private (0600 on Unix).
+#[cfg(unix)]
+fn private_mode_ok(file: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    file.permissions().mode() & 0o077 == 0
+}
+
+#[cfg(not(unix))]
+fn private_mode_ok(_file: &std::fs::Metadata) -> bool {
+    true
+}
+
 impl Store {
     pub(super) fn open() -> error::Result<Self> {
         if let Some(path) = std::env::var_os("OPENCODE_DB") {
             return Self::open_path(Path::new(&path));
         }
         let directory = opencode_local::paths::Paths::from_env()?.data.join("native-preview");
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&directory)?;
+        create_private_dir(&directory)?;
         Self::open_path(&directory.join("sessions.sqlite"))
     }
 
@@ -275,11 +315,11 @@ impl Store {
                 bail!("OPENCODE_DB must not be empty");
             }
             // Session text is private even when the caller chooses a path in a shared directory.
-            match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path) {
-                Ok(_) => {}
+            match create_private_file(path) {
+                Ok(()) => {}
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => {
                     let file = std::fs::symlink_metadata(path)?;
-                    if !file.is_file() || file.permissions().mode() & 0o077 != 0 {
+                    if !file.is_file() || !private_mode_ok(&file) {
                         bail!("Native preview database must be a private regular file (mode 0600)");
                     }
                 }
@@ -2134,6 +2174,33 @@ impl Store {
     }
 
     /// Relabel one credential (`Credential.update`); missing ids are a no-op.
+    /// Replaces a credential's stored value (TS `Credential.update` value
+    /// path used after a refresh): no-op if the row is gone; returns the
+    /// stored entry afterwards when present.
+    pub(super) async fn credential_update_value(
+        &self,
+        id: &str,
+        value: &serde_json::Value,
+    ) -> error::Result<Option<opencode_api_types::CredentialEntry>> {
+        let id = id.to_owned();
+        let value_text = serde_json::to_string(value)?;
+        self.run(move |db| {
+            db.execute(
+                "UPDATE credential SET value = ?1, time_updated = ?2 WHERE id = ?3",
+                params![value_text, now_ms() as i64, id],
+            )?;
+            let row: Option<opencode_api_types::CredentialEntry> = db
+                .query_row(
+                    "SELECT id, integration_id, label, value, active FROM credential WHERE id = ?1",
+                    [&id],
+                    read_credential_entry,
+                )
+                .optional()?;
+            Ok(row)
+        })
+        .await
+    }
+
     pub(super) async fn credential_update_label(&self, id: &str, label: &str) -> error::Result<bool> {
         let id = id.to_owned();
         let label = label.to_owned();
@@ -3366,6 +3433,20 @@ impl Store {
             for item in batch {
                 let item_id = item.get("id").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
                 let message: SessionMessageInfo = match item.get("type").and_then(serde_json::Value::as_str) {
+                    Some("compaction") => {
+                        let compaction: SessionInboxCompaction = serde_json::from_value(item.clone())?;
+                        SessionMessageInfo::Compaction(SessionMessageCompaction::Running(
+                            SessionMessageCompactionRunning {
+                                r#type: Default::default(),
+                                id: compaction.id.clone(),
+                                metadata: None,
+                                time: compaction.time.clone(),
+                                status: Default::default(),
+                                reason: SessionMessageCompactionRunningReason::Manual,
+                                summary: String::new(),
+                            },
+                        ))
+                    }
                     Some("synthetic") => {
                         let synthetic: SessionInboxSynthetic = serde_json::from_value(item.clone())?;
                         SessionMessageInfo::Synthetic(SessionMessageSynthetic {
@@ -3730,6 +3811,129 @@ impl Store {
         self.list(id, "SELECT data FROM session_inbox WHERE session_id = ?1 ORDER BY seq ASC").await
     }
 
+    /// Replace a running compaction message with its completed checkpoint
+    /// (TS message-updater publish on summary success).
+    pub(super) async fn replace_compaction_completed(
+        &self,
+        session_id: &str,
+        message_id: &str,
+        reason: SessionMessageCompactionRunningReason,
+        summary: &str,
+        model: &ModelRef,
+        tokens: Option<opencode_api_types::TokenUsageInfo>,
+        keep_id: Option<&str>,
+    ) -> error::Result<()> {
+        self.replace_compaction_completed_native(session_id, message_id, reason, summary, model, tokens, keep_id, None)
+            .await
+    }
+
+    /// Like [`replace_compaction_completed`](Self::replace_compaction_completed)
+    /// but carries a provider-native replacement window (`native.messages`)
+    /// instead of the textual kept range.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn replace_compaction_completed_native(
+        &self,
+        session_id: &str,
+        message_id: &str,
+        reason: SessionMessageCompactionRunningReason,
+        summary: &str,
+        model: &ModelRef,
+        tokens: Option<opencode_api_types::TokenUsageInfo>,
+        keep_id: Option<&str>,
+        native: Option<opencode_api_types::SessionMessageNative>,
+    ) -> error::Result<()> {
+        let session_id = session_id.to_owned();
+        let message_id = message_id.to_owned();
+        let summary = summary.to_owned();
+        let model = model.clone();
+        let keep_id = keep_id.map(ToOwned::to_owned);
+        self.run(move |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let Some(mut existing) = read_message(&tx, &message_id, &session_id)? else {
+                return Ok(());
+            };
+            let time = match &existing {
+                SessionMessageInfo::Compaction(SessionMessageCompaction::Running(r)) => r.time.clone(),
+                _ => return Ok(()),
+            };
+            let metadata = keep_id
+                .map(|keep_id| indexmap::IndexMap::from([("keepID".to_owned(), serde_json::Value::String(keep_id))]));
+            let completed = SessionMessageInfo::Compaction(SessionMessageCompaction::Completed(
+                SessionMessageCompactionCompleted {
+                    r#type: Default::default(),
+                    id: message_id.clone().into(),
+                    metadata,
+                    time,
+                    status: Default::default(),
+                    reason,
+                    model: Some(model),
+                    credential_id: None,
+                    native,
+                    summary,
+                    cost: None,
+                    tokens,
+                },
+            ));
+            tx.execute(
+                "UPDATE session_message SET data = ?1 WHERE id = ?2 AND session_id = ?3",
+                params![serde_json::to_string(&completed)?, message_id, session_id],
+            )?;
+            if let Some(session) = read_session(&tx, &session_id)? {
+                let mut updated = session;
+                updated.time.updated = now_ms() as f64;
+                tx.execute(
+                    "UPDATE session_v2 SET info = ?1 WHERE id = ?2",
+                    params![serde_json::to_string(&updated)?, updated.id.0],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Replace a running compaction message with its failed checkpoint.
+    pub(super) async fn replace_compaction_failed(
+        &self,
+        session_id: &str,
+        message_id: &str,
+        reason: SessionMessageCompactionRunningReason,
+        error: &SessionStructuredError,
+    ) -> error::Result<()> {
+        let session_id = session_id.to_owned();
+        let message_id = message_id.to_owned();
+        let error = error.clone();
+        self.run(move |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let Some(existing) = read_message(&tx, &message_id, &session_id)? else {
+                return Ok(());
+            };
+            let time = match &existing {
+                SessionMessageInfo::Compaction(SessionMessageCompaction::Running(r)) => r.time.clone(),
+                _ => return Ok(()),
+            };
+            let failed =
+                SessionMessageInfo::Compaction(SessionMessageCompaction::Failed(SessionMessageCompactionFailed {
+                    r#type: Default::default(),
+                    id: message_id.clone().into(),
+                    metadata: None,
+                    time,
+                    status: Default::default(),
+                    reason,
+                    error,
+                    cost: None,
+                    tokens: None,
+                }));
+            tx.execute(
+                "UPDATE session_message SET data = ?1 WHERE id = ?2 AND session_id = ?3",
+                params![serde_json::to_string(&failed)?, message_id, session_id],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
     pub(super) async fn messages(&self, id: &str) -> error::Result<Option<Vec<SessionMessageInfo>>> {
         self.list(id, "SELECT data FROM session_message WHERE session_id = ?1 ORDER BY seq DESC").await
     }
@@ -3884,6 +4088,15 @@ impl Store {
     }
 }
 
+fn read_message(db: &Connection, message_id: &str, session_id: &str) -> error::Result<Option<SessionMessageInfo>> {
+    let mut stmt = db.prepare("SELECT data FROM session_message WHERE session_id = ?1 AND id = ?2")?;
+    let found = stmt.query_row(params![session_id, message_id], |row| row.get::<_, String>(0)).optional()?;
+    match found {
+        Some(data) => Ok(Some(serde_json::from_str(&data)?)),
+        None => Ok(None),
+    }
+}
+
 fn read_session(db: &Connection, id: &str) -> error::Result<Option<SessionInfo>> {
     let info: Option<String> =
         db.query_row("SELECT info FROM session_v2 WHERE id = ?1", [id], |row| row.get(0)).optional()?;
@@ -3988,7 +4201,11 @@ mod tests {
         let db = Connection::open(&path).unwrap();
         db.execute_batch("CREATE TABLE existing (id INTEGER PRIMARY KEY)").unwrap();
         drop(db);
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         let bytes = std::fs::read(&path).unwrap();
         assert!(Store::open_path(&path).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), bytes);

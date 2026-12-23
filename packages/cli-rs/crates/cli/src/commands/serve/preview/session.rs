@@ -351,6 +351,8 @@ impl Route {
                 match store.remove_session(&id).await? {
                     true => {
                         event_bus::publish_deleted(bus, &id);
+                        let cleared_at = opencode_util::time::now_ms() as i64;
+                        super::push::clear_session_notifications(&id, cleared_at).await;
                         Ok((StatusCode::NO_CONTENT, Bytes::new()))
                     }
                     false => not_found(id),
@@ -600,11 +602,7 @@ async fn command(
         Ok(None) => {
             // Plugin-registered commands (TS `Command.execute` over the
             // registry): run the plugin's execute with the TS invocation.
-            let plugin_sources: Vec<_> = super::plugin::loaded_locals(&root)
-                .await
-                .into_iter()
-                .chain(super::plugin::loaded_packages(&root).await)
-                .collect();
+            let plugin_sources: Vec<_> = super::plugin::loaded_all(&root).await;
             for loaded in plugin_sources {
                 if loaded.commands.iter().any(|c| c.name == input.name) {
                     let invocation = serde_json::json!({
@@ -620,14 +618,38 @@ async fn command(
                             _ => "steer",
                         },
                     });
-                    return match loaded.call_command(&input.name, invocation).await {
-                        Ok(_) => Ok((StatusCode::NO_CONTENT, Bytes::new())),
-                        Err(message) => json(
+                    // Plugin commands drive a synchronous JS session: run it
+                    // off the HTTP runtime so a command that waits on a
+                    // permission reply (or any long host call) does not
+                    // starve the server that must deliver that reply.
+                    let loaded = loaded.clone();
+                    let command_name = input.name.clone();
+                    let invoked_name = command_name.clone();
+                    let invoked = tokio::task::spawn_blocking(move || {
+                        let command_name = invoked_name;
+                        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+                        match runtime {
+                            Ok(runtime) => runtime.block_on(loaded.call_command(&command_name, invocation)),
+                            Err(error) => Err(error.to_string()),
+                        }
+                    })
+                    .await;
+                    return match invoked {
+                        Ok(Ok(_)) => Ok((StatusCode::NO_CONTENT, Bytes::new())),
+                        Ok(Err(message)) => json(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            opencode_api_types::CommandExecutionError {
+                                tag: opencode_api_types::CommandExecutionError::TAG.into(),
+                                command: command_name.clone(),
+                                message,
+                            },
+                        ),
+                        Err(error) => json(
                             StatusCode::INTERNAL_SERVER_ERROR,
                             opencode_api_types::CommandExecutionError {
                                 tag: opencode_api_types::CommandExecutionError::TAG.into(),
                                 command: input.name.clone(),
-                                message,
+                                message: format!("command task ended: {error}"),
                             },
                         ),
                     };
@@ -745,6 +767,124 @@ async fn command(
                 resource: Some(id),
             },
         ),
+    }
+}
+
+/// Plugin-host `session.command` core (TS `sessions.command`): resolve the
+/// command (template effects or a plugin execute), apply its routing, and
+/// admit the prompt. Returns `Err(message)` mirroring the HTTP shapes
+/// (`Session not found: …`, `Command not found: …`, execution failures).
+pub(super) async fn command_for_host(
+    session_id: &str,
+    name: &str,
+    text: &str,
+    delivery: Option<SessionInboxDelivery>,
+    store: &Store,
+    coordinator: &Coordinator,
+    bus: &EventBus,
+) -> Result<(), String> {
+    let Some(session) = store.get(session_id).await.map_err(|e| e.to_string())? else {
+        return Err(format!("Session not found: {session_id}"));
+    };
+    let root = session.location.directory.0.clone();
+    match resolve_command_template(&root, name).await {
+        Ok(Some(resolved)) => {
+            let expanded = evaluate_command_template(&resolved.template, text, &root).await?;
+            let is_subagent = resolved.subagent || resolved.agent_mode.as_deref() == Some("subagent");
+            let target_session_id = if is_subagent {
+                spawn_subagent_child(store, &session, &resolved).await.map_err(|reply| {
+                    let _ = reply;
+                    "Failed to create subagent session".to_owned()
+                })?
+            } else {
+                if let Some(agent) = &resolved.agent
+                    && session.agent.as_ref().map(|current| &current.0) != Some(agent)
+                {
+                    let previous = session.agent.clone();
+                    let agent_id: opencode_api_types::AgentID = agent.clone().into();
+                    let _ = store
+                        .update_session(
+                            session_id,
+                            super::session_store::SessionPatch { agent: Some(agent_id.clone()), ..Default::default() },
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    event_bus::publish_agent_selected(bus, session_id, agent_id, previous);
+                }
+                if let Some(model) = &resolved.model {
+                    let previous = session.model.clone();
+                    let _ = store
+                        .update_session(
+                            session_id,
+                            super::session_store::SessionPatch { model: Some(model.clone()), ..Default::default() },
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    event_bus::publish_model_selected(bus, session_id, model.clone(), previous);
+                }
+                session_id.to_owned()
+            };
+            let final_text = if is_subagent {
+                format!("You are a subagent spawned by another session.\n{expanded}")
+            } else {
+                expanded
+            };
+            let id = format!("msg_{}", opencode_api::id::ascending());
+            let item = SessionInboxUser {
+                id: id.clone().into(),
+                session_id: SessionID::from(target_session_id.clone()),
+                time: Default::default(),
+                r#type: tag::User,
+                payload: SessionInboxUserPayload {
+                    text: final_text,
+                    files: None,
+                    agents: None,
+                    skills: None,
+                    metadata: None,
+                },
+                delivery: delivery.unwrap_or(SessionInboxDelivery::Steer),
+            };
+            let item_delivery = item.delivery.clone();
+            match store.admit(item).await.map_err(|e| e.to_string())? {
+                Ok(item) => {
+                    event_bus::publish_inbox_enqueued(
+                        bus,
+                        &target_session_id,
+                        &item.id.0,
+                        event_bus::user_inbox_item(item.payload.clone(), item.delivery.clone()),
+                    );
+                    let scope = match item_delivery {
+                        SessionInboxDelivery::Queue => Promotable::Input,
+                        _ => Promotable::Steer,
+                    };
+                    coordinator.wake(&target_session_id, scope).await;
+                    Ok(())
+                }
+                Err(_) => Err(format!("Session not found: {session_id}")),
+            }
+        }
+        Ok(None) => {
+            let sources: Vec<_> = super::plugin::loaded_all(&root).await;
+            for loaded in sources {
+                if loaded.commands.iter().any(|c| c.name == name) {
+                    let invocation = serde_json::json!({
+                        "sessionID": session_id,
+                        "prompt": { "text": text },
+                        "delivery": match delivery {
+                            Some(SessionInboxDelivery::Queue) => "queue",
+                            _ => "steer",
+                        },
+                    });
+                    // Cross-plugin / template-adjacent execution from Rust.
+                    // Same-plugin calls are dispatched in-session by the
+                    // bridge and never reach here (re-entering the busy
+                    // session lock from Rust would deadlock).
+                    return loaded.call_command(name, invocation).await.map(|_| ());
+                }
+            }
+            Err(format!("Command not found: {name}"))
+        }
+        Err(_) => Err(format!("Command not found: {name}")),
     }
 }
 
@@ -2456,7 +2596,7 @@ async fn permission_create(
     let Some(session) = store.get(&session_id).await? else { return not_found(session_id) };
     let root = session_root(&session);
     match super::permission::ask(&session_id, &input, store, config, &root, bus).await? {
-        Ok((id, effect)) => data(opencode_api_types::PermissionCreateOutput { id: id.into(), effect }),
+        Ok((id, effect, _message)) => data(opencode_api_types::PermissionCreateOutput { id: id.into(), effect }),
         Err(reply) => Ok(reply),
     }
 }

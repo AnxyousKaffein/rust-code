@@ -443,6 +443,16 @@ impl AiError {
         matches!(self.0.reason, AiErrorReason::ContextOverflow)
     }
 
+    /// Whether the failure is a request body over the provider's byte size limit.
+    pub fn is_payload_too_large(&self) -> bool {
+        matches!(self.0.reason, AiErrorReason::PayloadTooLarge)
+    }
+
+    /// Whether the failure is too many media attachments in the request.
+    pub fn is_media_limit(&self) -> bool {
+        matches!(self.0.reason, AiErrorReason::MediaLimit)
+    }
+
     /// Whether the failure is a rate-limit throttle.
     pub fn is_rate_limit(&self) -> bool {
         matches!(self.0.reason, AiErrorReason::RateLimit { .. })

@@ -117,6 +117,7 @@ pub mod mistral_chat;
     feature = "moonshot",
     feature = "openai-compatible",
     feature = "openrouter",
+    feature = "sap-ai",
     feature = "venice",
     feature = "vercel-ai-gateway",
     feature = "xai",
@@ -145,6 +146,7 @@ pub mod open_responses;
     feature = "openai-compatible",
     feature = "opencode",
     feature = "openrouter",
+    feature = "sap-ai",
     feature = "togetherai",
     feature = "venice",
     feature = "vercel-ai-gateway",
@@ -201,6 +203,10 @@ pub mod openai_transcription;
 #[cfg(feature = "video")]
 pub mod openrouter_video;
 
+#[cfg(feature = "gitlab")]
+pub mod gitlab;
+#[cfg(feature = "gitlab")]
+pub mod gitlab_workflow;
 pub mod prepare;
 #[cfg(any(
     feature = "alibaba",
@@ -211,6 +217,8 @@ pub mod prepare;
     feature = "zai-coding-plan"
 ))]
 pub(crate) mod regional_shared;
+#[cfg(feature = "sap-ai")]
+pub mod sap_ai;
 #[cfg(feature = "video")]
 pub mod seedance_video;
 pub mod shared;
@@ -224,6 +232,8 @@ pub mod system_one;
 pub(crate) mod tool_stream;
 #[cfg(feature = "venice")]
 pub mod venice_chat;
+#[cfg(feature = "watsonx")]
+pub mod watsonx;
 #[cfg(feature = "image")]
 pub mod xai_images;
 #[cfg(feature = "xai")]

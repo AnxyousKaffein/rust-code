@@ -47,6 +47,49 @@ pub(super) async fn enabled(root: &str, key: &str) -> bool {
     false
 }
 
+/// Resolve `key` from already-loaded entries (TS `Flag.resolve`):
+/// env overrides, then `experimental.<key>` / `all_flags` from the
+/// highest-priority document, then on for this local build.
+pub(super) fn enabled_from_entries(entries: &[ConfigEntry], key: &str) -> bool {
+    let overrides = std::env::var("OPENCODE_FLAGS").unwrap_or_default();
+    let mut all = false;
+    let mut explicit: Option<bool> = None;
+    for part in overrides.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some(name) = part.strip_prefix('-') {
+            if name == "all" {
+                all = false;
+            } else if name == key {
+                explicit = Some(false);
+            }
+        } else if part == "all" {
+            all = true;
+        } else if part == key {
+            explicit = Some(true);
+        }
+    }
+    if let Some(value) = explicit {
+        return value;
+    }
+    let opt_in_only = matches!(key, "todo" | "env_secrets" | "model_speeds");
+    if all && !opt_in_only {
+        return true;
+    }
+    if let Some(value) = experimental_value(entries, key) {
+        return value;
+    }
+    if !opt_in_only {
+        if let Some(all_flags) = latest_bool(entries, |info| info.experimental.as_ref().and_then(|e| e.all_flags)) {
+            return all_flags;
+        }
+        return true;
+    }
+    false
+}
+
 fn experimental_value(entries: &[ConfigEntry], key: &str) -> Option<bool> {
     for entry in entries.iter().rev() {
         let ConfigEntry::Document(document) = entry else { continue };
@@ -56,6 +99,7 @@ fn experimental_value(entries: &[ConfigEntry], key: &str) -> Option<bool> {
             "full_codemode" => experimental.full_codemode,
             "codemode_agents" => experimental.codemode_agents,
             "machines" => experimental.machines,
+            "project_overlay" => experimental.project_overlay,
             _ => None,
         };
     }

@@ -24,10 +24,12 @@ mod plugin;
 mod pluginexec;
 mod pty;
 mod push;
+mod reference_cache;
 mod runner;
 mod session;
 mod session_store;
 mod shell;
+mod shellscan;
 mod snapshot;
 mod startup;
 mod tickets;
@@ -81,7 +83,8 @@ pub(super) fn environments()
 }
 
 /// How the preview server serves: the stdio lease binds loopback and ends at stdin EOF; the
-/// managed service binds a fixed address and stays until a signal or registration eviction.
+/// managed service binds a fixed address and stays until a signal or registration eviction;
+/// the default foreground mode binds a fixed address and stays until interrupted.
 pub(super) struct Options {
     /// `(hostname, port)` to bind; port 0 picks a free port (stdio mode).
     pub addr: (String, u16),
@@ -97,6 +100,10 @@ pub(super) struct Options {
     /// OpenTunnel remote access: when present, the service attaches its route to the
     /// tunnel in the background and publishes the public URL in `/api/info`.
     pub tunnel: Option<TunnelSpec>,
+    /// Foreground (`serve` without `--stdio`/`--service`): print the listening
+    /// line (and the generated password when none came from the environment),
+    /// then stay until SIGINT/SIGTERM.
+    pub foreground: bool,
 }
 
 /// The tunnel half of [`Options`]: the service route and its local target.
@@ -118,14 +125,50 @@ pub(super) struct Registration {
     pub config: Option<opencode_local::service_config::ServiceConfig>,
 }
 
+/// Bind the server listener. An explicit port binds exactly; port 0 in
+/// `serve`/`serve --stdio` (TS `listen` in `packages/server`) scans upward
+/// from 4096 until a free port is found. `--service` always passes its
+/// channel port, so it never reaches the scan.
+async fn bind_listener(hostname: &str, port: u16) -> error::Result<TcpListener> {
+    if port != 0 {
+        return Ok(TcpListener::bind((hostname, port)).await?);
+    }
+    let mut candidate = 4096u32;
+    loop {
+        match TcpListener::bind((hostname, candidate as u16)).await {
+            Ok(listener) => return Ok(listener),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse && candidate < 65_535 => {
+                candidate += 1;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 pub(super) async fn serve(opts: Options) -> error::Result<()> {
     // Decode the bundled models.dev catalog off the request path.
     let _ = std::thread::Builder::new().name("opencode-catalog-warmup".into()).spawn(catalogs::warm_up_catalog);
-    let password_plain = opts.password_plain.clone();
+    // Resolve the effective password once: explicit, then environment, then
+    // generated. It is hashed for auth; in foreground mode a generated one
+    // (no environment password) is also printed once.
+    let env_password = env_password();
+    let generated_password =
+        if opts.password_plain.is_none() && env_password.is_none() { Some(generate_server_password()?) } else { None };
+    let effective_password =
+        opts.password_plain.clone().or_else(|| env_password.clone()).or_else(|| generated_password.clone());
+    let password_plain = effective_password.clone();
     let password = password_digest(password_plain.as_deref())?;
     let tmp = opencode_local::paths::temp().join("opencode");
     std::fs::create_dir_all(&tmp)?;
     let tmp = tmp.canonicalize()?;
+    // TS `Global.acquire` creates the global roots at startup; the
+    // global-config location (`generate.*` resolution root) must exist
+    // for its catalog fold to resolve, so mirror that here.
+    if let Ok(paths) = opencode_local::paths::Paths::from_env() {
+        for directory in [&paths.data, &paths.config, &paths.state, &paths.log, &paths.bin, &paths.repos] {
+            std::fs::create_dir_all(directory)?;
+        }
+    }
     let sessions = session_store::Store::open()?;
     let ai_client = opencode_ai::Client::default_http();
     let config: serde_json::Value = match std::env::var("OPENCODE_CONFIG_CONTENT") {
@@ -183,7 +226,23 @@ pub(super) async fn serve(opts: Options) -> error::Result<()> {
             });
         }
     }
-    let listener = TcpListener::bind((opts.addr.0.as_str(), opts.addr.1)).await?;
+    // Machine Iroh endpoint (TS `Iroh.listen` subset): same Noise_XX
+    // link over QUIC, bound with the home seed only while the
+    // `machines` flag is on. Preset::Minimal = direct UDP only (no
+    // public relays), matching a relay-less TS bind; failures leave
+    // the WebSocket route serving alone.
+    {
+        let global_root = global_config_root("");
+        if flag::enabled(&global_root, "machines").await {
+            let store = sessions.clone();
+            tokio::spawn(async move {
+                if let Err(error) = ws::serve_iroh_endpoint(store).await {
+                    log::warn!("machine iroh endpoint unavailable: {error}");
+                }
+            });
+        }
+    }
+    let listener = bind_listener(&opts.addr.0, opts.addr.1).await?;
     let url = format!("http://{}", listener.local_addr()?);
     let password_plain = opts.password_plain.clone();
     let registration = opts.registration.as_ref().map(|spec| Managed {
@@ -213,7 +272,9 @@ pub(super) async fn serve(opts: Options) -> error::Result<()> {
         hostname: (!hostname.is_empty()).then_some(hostname),
         urls: vec![url.clone()],
         paths: ServerInfoPaths { tmp: opencode_util::path::strip_verbatim(&tmp.to_string_lossy()).into_owned() },
-        capabilities: Some(ServerInfoCapabilities { persistent_pty: Some(false) }),
+        // TS `PersistentPty.available`: the daemon binary resolves
+        // (env override, sibling `opencode-pty`, or PATH).
+        capabilities: Some(ServerInfoCapabilities { persistent_pty: Some(pty_binary_available()) }),
     })?);
     let unauthorized = Bytes::from(serde_json::to_vec(&UnauthorizedError {
         tag: UnauthorizedError::TAG.into(),
@@ -231,6 +292,7 @@ pub(super) async fn serve(opts: Options) -> error::Result<()> {
     } else {
         None
     };
+    let foreground = opts.foreground;
     let mut _registration_guard: Option<crate::signals::Registration> = None;
     if registration.is_some() {
         if let Some(managed) = &registration {
@@ -262,6 +324,16 @@ pub(super) async fn serve(opts: Options) -> error::Result<()> {
             }));
         }
         writeln!(io::stdout().lock(), "server listening on {url}")?;
+    } else if foreground {
+        writeln!(io::stdout().lock(), "server listening on {url}")?;
+        // TS `server-process.ts`: in foreground mode without an environment
+        // password, the generated password is printed once so the operator
+        // can sign in. An environment-provided password is never printed.
+        if env_password.is_none()
+            && let Some(plain) = &generated_password
+        {
+            writeln!(io::stdout().lock(), "server password {plain}")?;
+        }
     } else {
         writeln!(io::stdout().lock(), "{}", serde_json::json!({"url": url}))?;
     }
@@ -485,16 +557,49 @@ fn registration_interval() -> std::time::Duration {
     std::time::Duration::from_secs(5)
 }
 
+/// The environment password (`OPENCODE_PASSWORD`, legacy
+/// `OPENCODE_SERVER_PASSWORD`), when set and non-empty.
+fn env_password() -> Option<String> {
+    std::env::var_os("OPENCODE_PASSWORD")
+        .or_else(|| std::env::var_os("OPENCODE_SERVER_PASSWORD"))
+        .map(|value| value.to_string_lossy().into_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// Generate a fresh 32-byte base64url server password (TS `randomBytes(32)`).
+fn generate_server_password() -> error::Result<String> {
+    let mut bytes = [0; 32];
+    SystemRandom::new().fill(&mut bytes).map_err(|_| err!("Failed to generate server password"))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+/// Whether the `opencode-pty` daemon binary is resolvable like TS
+/// `resolveBinary` (env `OPENCODE_PTY_BIN`, else a sibling of this
+/// executable, else PATH). Drives `capabilities.persistentPty`.
+fn pty_binary_available() -> bool {
+    if let Ok(explicit) = std::env::var("OPENCODE_PTY_BIN")
+        && !explicit.is_empty()
+    {
+        return std::path::Path::new(&explicit).exists() || explicit.contains(std::path::MAIN_SEPARATOR);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join("opencode-pty");
+        if sibling.exists() {
+            return true;
+        }
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join("opencode-pty").exists()))
+}
+
 fn password_digest(plain: Option<&str>) -> error::Result<Digest> {
     let password = match plain {
         Some(password) => password.to_owned(),
-        None => match std::env::var_os("OPENCODE_PASSWORD").or_else(|| std::env::var_os("OPENCODE_SERVER_PASSWORD")) {
-            Some(password) => password.to_string_lossy().into_owned(),
-            None => {
-                let mut bytes = [0; 32];
-                SystemRandom::new().fill(&mut bytes).map_err(|_| err!("Failed to generate server password"))?;
-                URL_SAFE_NO_PAD.encode(bytes)
-            }
+        None => match env_password() {
+            Some(password) => password,
+            None => generate_server_password()?,
         },
     };
     if password.is_empty() {
@@ -1532,6 +1637,7 @@ async fn respond(request: Request<Incoming>, ctx: &Context<'_>) -> error::Result
             act_query.as_deref(),
             act_directory.as_deref(),
             ctx.sessions,
+            ctx.bus,
         )
         .await?;
         return Ok(Response::builder()
@@ -1875,8 +1981,8 @@ async fn respond(request: Request<Incoming>, ctx: &Context<'_>) -> error::Result
         Route::PersistentPtyRemoveAction(id) => pty::persistent_remove(&id, ctx.bus).await?,
         Route::PersistentPtyConnectToken(_) => unreachable!(),
         Route::PersistentPtyGet(id) => pty::persistent_get(&id).await?,
-        Route::PersistentPtyShutdown => pty::persistent_shutdown(),
-        Route::PersistentPtyHandoff => pty::persistent_handoff()?,
+        Route::PersistentPtyShutdown => pty::persistent_shutdown().await,
+        Route::PersistentPtyHandoff => pty::persistent_handoff().await?,
         Route::McpList => mcp::list(query, directory, ctx.sessions).await?,
         Route::McpResourceCatalog => mcp::resource_catalog(query, directory, ctx.sessions).await?,
         Route::McpAdd(_) => unreachable!(),
@@ -1922,6 +2028,84 @@ async fn respond(request: Request<Incoming>, ctx: &Context<'_>) -> error::Result
             (StatusCode::NO_CONTENT, Bytes::new())
         }
         Route::CredentialRemove(id) => {
+            // TS removes through Integration: an oauth sign-in method revokes
+            // remotely first (failures are logged, removal proceeds).
+            if let Ok(Some(entry)) = ctx.sessions.credential_get(&id).await
+                && let opencode_api_types::CredentialValue::Oauth(oauth) = &entry.value
+            {
+                let owner = pluginexec::integration_impl_owner_global(
+                    entry.integration_id.as_str(),
+                    oauth.method_id.as_str(),
+                    "revoke",
+                    Some(&global_config_root("")),
+                );
+                match owner {
+                    Some(owner) => {
+                        let key = format!("{}:{}", entry.integration_id.as_str(), oauth.method_id.as_str());
+                        let value = serde_json::to_value(&entry.value).unwrap_or_default();
+                        let _ = owner.call_integration_revoke(&key, value).await;
+                    }
+                    // Builtin xAI device sign-in revokes its refresh token
+                    // remotely (TS registration; 5s timeout, failures logged).
+                    None if entry.integration_id.as_str() == "xai" && oauth.method_id.as_str() == "device" => {
+                        let value = serde_json::to_value(&entry.value).unwrap_or_default();
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            integration::xai_revoke_value(&value),
+                        )
+                        .await;
+                    }
+                    // Builtin LiteLLM browser sign-in revokes its refresh
+                    // token at the sign-in's own endpoint (TS registration;
+                    // 5s timeout, failures logged).
+                    None if entry.integration_id.as_str() == "litellm" && oauth.method_id.as_str() == "browser" => {
+                        let value = serde_json::to_value(&entry.value).unwrap_or_default();
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            integration::litellm_revoke_value(&value),
+                        )
+                        .await;
+                    }
+                    // Builtin GitLab pkce sign-in revokes its refresh token
+                    // at the credential instance (TS registration; 5s
+                    // timeout, failures logged).
+                    None if entry.integration_id.as_str() == "gitlab" && oauth.method_id.as_str() == "pkce" => {
+                        let value = serde_json::to_value(&entry.value).unwrap_or_default();
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            integration::gitlab_revoke_value(&value),
+                        )
+                        .await;
+                    }
+                    // Builtin Google AI Plan sign-in revokes its refresh
+                    // token at Google's revoke endpoint (TS registration;
+                    // 5s timeout, failures logged).
+                    None if entry.integration_id.as_str() == "google-ai-plan"
+                        && oauth.method_id.as_str() == "google" =>
+                    {
+                        let value = serde_json::to_value(&entry.value).unwrap_or_default();
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            integration::google_revoke_value(&value),
+                        )
+                        .await;
+                    }
+                    // Builtin ChatGPT sign-in revokes its refresh token at
+                    // OpenAI's revoke endpoint (TS registration; metadata
+                    // gate first, 5s timeout, failures logged).
+                    None if entry.integration_id.as_str() == "openai"
+                        && oauth.method_id.as_str() == "chatgpt-token-sharing" =>
+                    {
+                        let value = serde_json::to_value(&entry.value).unwrap_or_default();
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_secs(5),
+                            integration::chatgpt_revoke_value(&value),
+                        )
+                        .await;
+                    }
+                    None => {}
+                }
+            }
             if let Some((integration_id, switched_to)) = ctx.sessions.credential_remove(&id).await? {
                 event_bus::publish_credential_updated(ctx.bus, &integration_id, &id);
                 if let Some(next) = &switched_to {
@@ -3032,7 +3216,14 @@ fn request_authorized(request: &Request<Incoming>, password: &Digest) -> bool {
 }
 
 fn hostname() -> String {
-    rustix::system::uname().nodename().to_string_lossy().into_owned()
+    #[cfg(windows)]
+    {
+        std::env::var("COMPUTERNAME").unwrap_or_default()
+    }
+    #[cfg(not(windows))]
+    {
+        rustix::system::uname().nodename().to_string_lossy().into_owned()
+    }
 }
 
 /// `GET /api/experimental/flag`: resolved UI flags for the requested location.

@@ -416,7 +416,10 @@ impl Tool {
         ctx: ToolExecuteContext,
     ) -> std::result::Result<ToolResultValue, ToolFailure> {
         let Some(executor) = &self.executor else {
-            return Err(ToolFailure::new(format!("Tool has no execute handler: {}", self.name())));
+            return Err(ToolFailure::new(format!(
+                "Tool has no execute handler: {}",
+                self.name()
+            )));
         };
         match executor(input, ctx).await {
             Ok(value) => Ok(value),

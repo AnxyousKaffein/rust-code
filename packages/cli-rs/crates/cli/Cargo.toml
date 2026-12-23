@@ -10,6 +10,13 @@ publish.workspace = true
 name = "opencode-native"
 path = "src/main.rs"
 
+# The persistent-PTY daemon (`opencode-pty daemon --runtime-dir <root> --name <id>`):
+# owns PTY/pipe processes across server restarts over a Unix socket (TS
+# `packages/core/src/persistent-pty/daemon.ts` client contract, protocol 9).
+[[bin]]
+name = "opencode-pty"
+path = "src/pty_daemon.rs"
+
 # Runs the prompt kit's parity scripts (parity/oracle/C.p-prompts.ts); not shipped.
 [[bin]]
 name = "opencode-prompt-demo"
@@ -60,10 +67,12 @@ opencode-tui.workspace = true
 opencode-ui.workspace = true
 opencode-util = { workspace = true, features = ["ring"] }
 
+rusqlite = { workspace = true, optional = true }
+iroh = { workspace = true, optional = true }
+
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["termios", "event", "pty", "system"] }
 libc.workspace = true
-rusqlite = { workspace = true, optional = true }
 
 [features]
 # TypeScript TUI plugins on the JS host: the pipe carrier, the JS host and its embedded `host.ts` and `compat.js`
@@ -73,7 +82,7 @@ ts = ["opencode-tui/ts", "opencode-plugin/ts"]
 # Script plugins, in process. On by default; `OPENCODE_PLUGIN_SCRIPT=0` turns them off at run time.
 script = ["opencode-tui/script"]
 # Native preview server (the Rust serve path). Explicitly Rust-only: without this feature `serve` fails instead of delegating to TypeScript.
-native-stdio-preview = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:icu_collator", "dep:opencode-ai", "dep:opencode-api-types", "dep:ring", "dep:rusqlite", "dep:serde_json", "dep:subtle"]
+native-stdio-preview = ["dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:icu_collator", "dep:opencode-ai", "dep:opencode-api-types", "dep:ring", "dep:rusqlite", "dep:serde_json", "dep:subtle", "dep:iroh"]
 
 [build-dependencies]
 serde_json = { workspace = true, optional = true }

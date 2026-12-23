@@ -994,7 +994,7 @@ pub struct PairArgs {
     pub yes: bool,
 }
 
-#[cfg(all(unix, feature = "native-stdio-preview"))]
+#[cfg(feature = "native-stdio-preview")]
 #[derive(Debug)]
 pub struct ServeArgs {
     pub stdio: bool,
@@ -1004,7 +1004,7 @@ pub struct ServeArgs {
     pub cors: Vec<String>,
 }
 
-#[cfg(not(all(unix, feature = "native-stdio-preview")))]
+#[cfg(not(feature = "native-stdio-preview"))]
 #[derive(Debug)]
 pub struct ServeArgs;
 
@@ -1212,7 +1212,7 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
             },
         }),
         ["pair"] => Command::Pair(PairArgs { url: v.string("url"), remote: v.flag("remote"), yes: v.flag("yes") }),
-        #[cfg(all(unix, feature = "native-stdio-preview"))]
+        #[cfg(feature = "native-stdio-preview")]
         _ => Command::Serve(ServeArgs {
             stdio: v.flag("stdio"),
             service: v.flag("service"),
@@ -1220,7 +1220,7 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
             port: v.int("port"),
             cors: v.list("cors"),
         }),
-        #[cfg(not(all(unix, feature = "native-stdio-preview")))]
+        #[cfg(not(feature = "native-stdio-preview"))]
         _ => Command::Serve(ServeArgs),
     })
 }

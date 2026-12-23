@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { existsSync } from "node:fs"
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { Agent, request } from "node:http"
 import type { IncomingMessage } from "node:http"
 import { devNull, hostname, tmpdir } from "node:os"
@@ -93,8 +93,25 @@ const pluginRpc = Bun.argv[2] === "--plugin-rpc"
 const pluginMcp = Bun.argv[2] === "--plugin-mcp"
 const pluginWebsearch = Bun.argv[2] === "--plugin-websearch"
 const pluginWorktree = Bun.argv[2] === "--plugin-worktree"
+const pluginAisdk = Bun.argv[2] === "--plugin-aisdk"
+const pluginAisdkLanguage = Bun.argv[2] === "--plugin-aisdk-language"
+const pluginAisdkBuild = Bun.argv[2] === "--plugin-aisdk-build"
+const pluginPush = Bun.argv[2] === "--plugin-push"
+const pluginCredential = Bun.argv[2] === "--plugin-credential"
+const pluginAutomation = Bun.argv[2] === "--plugin-automation"
+const pluginTerminal = Bun.argv[2] === "--plugin-terminal"
+const pluginGenerate = Bun.argv[2] === "--plugin-generate"
+const pluginArtifactDomain = Bun.argv[2] === "--plugin-artifact-domain"
 const pluginNpm = Bun.argv[2] === "--plugin-npm"
+const pluginNpmReify = Bun.argv[2] === "--plugin-npm-reify"
+const pluginNpmDeps = Bun.argv[2] === "--plugin-npm-deps"
+const pluginNpmGit = Bun.argv[2] === "--plugin-npm-git"
+const pluginNpmGitSemver = Bun.argv[2] === "--plugin-npm-git-semver"
+const pluginNpmGitPath = Bun.argv[2] === "--plugin-npm-git-path"
+const pluginPushSend = Bun.argv[2] === "--plugin-push-send"
+const pluginArtifactPublish = Bun.argv[2] === "--plugin-artifact-publish"
 const ptyVt = Bun.argv[2] === "--pty-vt"
+const ptyVtEdit = Bun.argv[2] === "--pty-vt-edit"
 const ptyAttach = Bun.argv[2] === "--pty-attach"
 const ptyColor = Bun.argv[2] === "--pty-color"
 const machineLink = Bun.argv[2] === "--machine-link"
@@ -148,14 +165,16 @@ const catalogs = Bun.argv[2] === "--catalogs"
 const catalogFull = Bun.argv[2] === "--catalog-full"
 const catalogFlags = Bun.argv[2] === "--catalog-flags"
 const catalogEnv = Bun.argv[2] === "--catalog-env"
+;(globalThis as { __catalogEnvMode?: boolean }).__catalogEnvMode = catalogEnv
+const catalogLocal = Bun.argv[2] === "--catalog-local"
 const command = Bun.argv.slice(
-  fsList || fsReadFind || fsWrite || shellGroup || generateText || configUpdate || projectUpdate || pushSession || spaceSubscribe || pairingMode || artifactsMode || ptySnapshot || artifactUpdated || pluginInventory || pluginUpdated || pluginPackage || pluginOps || pluginExec || pluginHooks || pluginCommand || pluginSessionHost || pluginSessionOps || pluginSessionGmc || pluginAgent || pluginModel || pluginProvider || pluginVcs || pluginSkill || pluginReference || pluginIntegration || pluginPermission || pluginRpc || pluginMcp || pluginWebsearch || pluginWorktree || pluginNpm || ptyVt || ptyAttach || ptyColor || machineLink || machineLinkHandshake || machineUpdateRpc || machineMux || machineFile || machineFileTicket || jobGroup || secretMigration || skillFileWatch || vcsInitMode || locationReload || websearchMode || blobGroup || credentialGroup || debugGroup || worktreeList || worktreeGroup || mediaGet || voiceModels || voiceSession || sessionRevert || sessionForm || contextUsage || permissionFlagUsage || sessionStats || sessionTitle || sessionMachineTools || generateMedia || integrationGroup || mcpGroup || automationGroup || ptyGroup || pluginGroup || machinePush || miscGroups || sessionSnapshot || generateExecute || ptyWs || persistentPty || wsLinks || mcpRuntime || mcpTools || mcpRemote || mcpModern || mcpPool || mcpExt || clientMcp || vcsShells || vcsDiff || location || event || sessionActive || sessionAdmission || startup || sessionInterrupt || catalogs || catalogFull || catalogFlags || catalogEnv || sessionTools || sessionEvents || sessionShell || sessionShellBackground || sessionSubagent || sessionWrite || sessionAttach || sessionEdit || sessionGlob || sessionGrep || sessionAttachMedia || sessionPatch || sessionSkill || sessionPermission || permissionInteractive || sessionAttachSkills || sessionAttachAv || sessionMessages || sessionInboxOps || sessionMessageGet || sessionSynthetic || sessionShellUser || sessionSkillActivate || sessionCommand || sessionContext || sessionBackground || sessionGenerate || sessionSwitch || sessionRemove || sessionMove || sessionCompact || sessionList || sessionFork || sessionDiff || sessionLog || sessionViewEnv || sessionTransfer || sessionInstructions ? 3 : 2,
+  fsList || fsReadFind || fsWrite || shellGroup || generateText || configUpdate || projectUpdate || pushSession || spaceSubscribe || pairingMode || artifactsMode || ptySnapshot || artifactUpdated || pluginInventory || pluginUpdated || pluginPackage || pluginOps || pluginExec || pluginHooks || pluginCommand || pluginSessionHost || pluginSessionOps || pluginSessionGmc || pluginAgent || pluginModel || pluginProvider || pluginVcs || pluginSkill || pluginReference || pluginIntegration || pluginPermission || pluginRpc || pluginMcp || pluginWebsearch || pluginWorktree || pluginAisdk || pluginAisdkLanguage || pluginAisdkBuild || pluginArtifactDomain || pluginPush || pluginCredential || pluginAutomation || pluginTerminal || pluginGenerate || pluginNpmReify || pluginNpmDeps || pluginNpmGit || pluginNpmGitSemver || pluginNpmGitPath || pluginPushSend || pluginArtifactPublish || pluginNpm || ptyVt || ptyVtEdit || ptyAttach || ptyColor || machineLink || machineLinkHandshake || machineUpdateRpc || machineMux || machineFile || machineFileTicket || jobGroup || secretMigration || skillFileWatch || vcsInitMode || locationReload || websearchMode || blobGroup || credentialGroup || debugGroup || worktreeList || worktreeGroup || mediaGet || voiceModels || voiceSession || sessionRevert || sessionForm || contextUsage || permissionFlagUsage || sessionStats || sessionTitle || sessionMachineTools || generateMedia || integrationGroup || mcpGroup || automationGroup || ptyGroup || pluginGroup || machinePush || miscGroups || sessionSnapshot || generateExecute || ptyWs || persistentPty || wsLinks || mcpRuntime || mcpTools || mcpRemote || mcpModern || mcpPool || mcpExt || clientMcp || vcsShells || vcsDiff || location || event || sessionActive || sessionAdmission || startup || sessionInterrupt || catalogs || catalogFull || catalogFlags || catalogEnv || catalogLocal || sessionTools || sessionEvents || sessionShell || sessionShellBackground || sessionSubagent || sessionWrite || sessionAttach || sessionEdit || sessionGlob || sessionGrep || sessionAttachMedia || sessionPatch || sessionSkill || sessionPermission || permissionInteractive || sessionAttachSkills || sessionAttachAv || sessionMessages || sessionInboxOps || sessionMessageGet || sessionSynthetic || sessionShellUser || sessionSkillActivate || sessionCommand || sessionContext || sessionBackground || sessionGenerate || sessionSwitch || sessionRemove || sessionMove || sessionCompact || sessionList || sessionFork || sessionDiff || sessionLog || sessionViewEnv || sessionTransfer || sessionInstructions ? 3 : 2,
 )
 const [program = process.execPath, ...args] = command.length
   ? command
   : [process.execPath, "--preload", Bun.resolveSync("@opentui/solid/preload", cli), path.join(cli, "src/index.ts")]
 const root = await realpath(await mkdtemp(path.join(tmpdir(), "opencode-stdio-")))
-if (location || sessionActive || sessionAdmission || startup || sessionInterrupt || catalogs || catalogFull || catalogFlags || catalogEnv || sessionTools || sessionEvents || sessionShell || sessionShellBackground || sessionSubagent || sessionWrite || sessionAttach || sessionEdit || sessionGlob || sessionGrep || sessionAttachMedia || sessionPatch || sessionSkill || sessionPermission || permissionInteractive || sessionAttachSkills || sessionAttachAv || sessionMessages || sessionInboxOps || sessionMessageGet || sessionSynthetic || sessionShellUser || sessionSkillActivate || sessionCommand || sessionContext || sessionBackground || sessionGenerate || sessionSwitch || sessionRemove || sessionMove || sessionCompact || sessionList || sessionFork || sessionDiff || sessionLog || sessionViewEnv || sessionTransfer || sessionInstructions || skillFileWatch || vcsInitMode || locationReload || websearchMode || blobGroup || credentialGroup || debugGroup || worktreeList || worktreeGroup || mediaGet || voiceModels || voiceSession || sessionRevert || sessionForm || contextUsage || permissionFlagUsage || sessionStats || sessionTitle || sessionMachineTools || generateMedia || integrationGroup || mcpGroup || automationGroup || ptyGroup || pluginGroup || machinePush || miscGroups || sessionSnapshot || generateExecute || ptyWs || persistentPty || wsLinks || mcpRuntime || mcpTools || mcpRemote || mcpModern || mcpPool || mcpExt || clientMcp || configUpdate || projectUpdate || pushSession || spaceSubscribe || pairingMode || artifactsMode || ptySnapshot || artifactUpdated || pluginInventory || pluginUpdated || pluginPackage || pluginOps || pluginExec || pluginHooks || pluginCommand || pluginSessionHost || pluginSessionOps || pluginSessionGmc || pluginAgent || pluginModel || pluginProvider || pluginVcs || pluginSkill || pluginReference || pluginIntegration || pluginPermission || pluginRpc || pluginMcp || pluginWebsearch || pluginWorktree || pluginNpm || ptyVt || ptyAttach || ptyColor || machineLink || machineUpdateRpc || machineMux || machineFile || machineFileTicket || machineLinkHandshake) {
+if (location || sessionActive || sessionAdmission || startup || sessionInterrupt || catalogs || catalogFull || catalogFlags || catalogEnv || catalogLocal || sessionTools || sessionEvents || sessionShell || sessionShellBackground || sessionSubagent || sessionWrite || sessionAttach || sessionEdit || sessionGlob || sessionGrep || sessionAttachMedia || sessionPatch || sessionSkill || sessionPermission || permissionInteractive || sessionAttachSkills || sessionAttachAv || sessionMessages || sessionInboxOps || sessionMessageGet || sessionSynthetic || sessionShellUser || sessionSkillActivate || sessionCommand || sessionContext || sessionBackground || sessionGenerate || sessionSwitch || sessionRemove || sessionMove || sessionCompact || sessionList || sessionFork || sessionDiff || sessionLog || sessionViewEnv || sessionTransfer || sessionInstructions || skillFileWatch || vcsInitMode || locationReload || websearchMode || blobGroup || credentialGroup || debugGroup || worktreeList || worktreeGroup || mediaGet || voiceModels || voiceSession || sessionRevert || sessionForm || contextUsage || permissionFlagUsage || sessionStats || sessionTitle || sessionMachineTools || generateMedia || integrationGroup || mcpGroup || automationGroup || ptyGroup || pluginGroup || machinePush || miscGroups || sessionSnapshot || generateExecute || ptyWs || persistentPty || wsLinks || mcpRuntime || mcpTools || mcpRemote || mcpModern || mcpPool || mcpExt || clientMcp || configUpdate || projectUpdate || pushSession || spaceSubscribe || pairingMode || artifactsMode || ptySnapshot || artifactUpdated || pluginInventory || pluginUpdated || pluginPackage || pluginOps || pluginExec || pluginHooks || pluginCommand || pluginSessionHost || pluginSessionOps || pluginSessionGmc || pluginAgent || pluginModel || pluginProvider || pluginVcs || pluginSkill || pluginReference || pluginIntegration || pluginPermission || pluginRpc || pluginMcp || pluginWebsearch || pluginWorktree || pluginAisdk || pluginAisdkLanguage || pluginAisdkBuild || pluginArtifactDomain || pluginPush || pluginCredential || pluginAutomation || pluginTerminal || pluginGenerate || pluginNpmReify || pluginNpmDeps || pluginNpmGit || pluginNpmGitSemver || pluginNpmGitPath || pluginPushSend || pluginArtifactPublish || pluginNpm || ptyVt || ptyVtEdit || ptyAttach || ptyColor || machineLink || machineUpdateRpc || machineMux || machineFile || machineFileTicket || machineLinkHandshake) {
   // Location boot can cache identity in VCS metadata. Never let a fixture resolve a real checkout.
   for (let directory = root; ; directory = path.dirname(directory)) {
     if ([".git", ".hg"].some((marker) => existsSync(path.join(directory, marker)))) {
@@ -165,7 +184,9 @@ if (location || sessionActive || sessionAdmission || startup || sessionInterrupt
     if (path.dirname(directory) === directory) break
   }
 }
-const workspace = pluginNpm ? await prepareNpmCache(root) : fsList ? await prepareListing(root) : fsReadFind ? await prepareReadFind(root) : vcsShells || vcsDiff || worktreeGroup || sessionSnapshot || pluginVcs || pluginWorktree ? await prepareVcsRepo(root) : root
+let npmRegistryUrl: string | undefined
+let npmRegistryServer: { stop: (closeActive?: boolean) => Promise<unknown> } | undefined
+const workspace = pluginNpmGitPath ? await prepareNpmGitPathRepo(root) : pluginNpmGitSemver ? await prepareNpmGitSemverRepo(root) : pluginNpmGit ? await prepareNpmGitRepo(root) : pluginNpmDeps ? await prepareNpmDepsRegistry(root) : pluginNpmReify ? await prepareNpmRegistry(root) : pluginNpm ? await prepareNpmCache(root) : fsList ? await prepareListing(root) : fsReadFind ? await prepareReadFind(root) : vcsShells || vcsDiff || worktreeGroup || sessionSnapshot || pluginVcs || pluginWorktree ? await prepareVcsRepo(root) : root
 const localEnv = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root }
 const gitEnv = {
   ...localEnv,
@@ -175,7 +196,7 @@ const gitEnv = {
   GIT_ALLOW_PROTOCOL: "file",
 }
 const password = "standalone-contract-fixture"
-const session = pluginWorktree ? pluginCommandModel() : pluginWebsearch ? pluginCommandModel() : pluginNpm ? pluginCommandModel() : pluginMcp ? pluginCommandModel() : pluginRpc ? pluginCommandModel() : pluginPermission ? pluginPermissionModel() : pluginIntegration ? pluginCommandModel() : pluginReference ? pluginCommandModel() : pluginSkill ? pluginCommandModel() : pluginVcs ? pluginCommandModel() : pluginProvider ? pluginCommandModel() : pluginModel ? pluginCommandModel() : pluginAgent ? pluginCommandModel() : pluginSessionGmc ? pluginCommandModel() : pluginSessionOps ? pluginCommandModel() : pluginSessionHost ? pluginCommandModel() : pluginCommand ? pluginCommandModel() : pluginHooks ? pluginHooksModel() : pluginExec ? pluginExecModel() : sessionMachineTools ? machineToolsModel() : sessionTitle ? titleModel() : sessionActive || sessionInterrupt ? gatedModel() : sessionSubagent ? subagentModel() : sessionShellBackground ? shellBackgroundModel() : sessionShell ? shellModel() : sessionSnapshot ? snapshotModel() : generateExecute ? imageGenModel() : clientMcp ? clientMcpModel() : mcpTools ? mcpCallModel() : ptyWs || persistentPty || wsLinks || mcpRuntime || mcpRemote || mcpModern || mcpPool || mcpExt ? gatedModel() : sessionWrite ? writeModel() : sessionAttach ? gatedModel() : sessionEdit ? editModel() : sessionGlob ? globModel() : sessionGrep ? grepModel() : sessionAttachMedia ? mediaModel() : sessionPatch ? patchModel() : sessionSkill ? skillModel() : permissionInteractive ? interactivePermissionModel() : sessionPermission ? permissionModel() : sessionCommand ? commandModel() : sessionAttachSkills || sessionAttachAv ? gatedModel() : sessionTools || sessionEvents || sessionMessages || sessionInboxOps || sessionMessageGet || sessionSynthetic || sessionShellUser || sessionSkillActivate || sessionCommand || sessionContext || sessionBackground ? toolsModel() : sessionGenerate || sessionSwitch || sessionRemove || sessionMove || sessionCompact || sessionList || sessionFork || sessionDiff || sessionLog || sessionViewEnv || sessionTransfer || sessionInstructions || generateText || configUpdate || projectUpdate || pushSession || spaceSubscribe || pairingMode || artifactsMode || ptySnapshot || artifactUpdated || pluginInventory || pluginUpdated || pluginOps || ptyVt || ptyAttach || ptyColor || machineLink || jobGroup || secretMigration || skillFileWatch || vcsInitMode || locationReload || websearchMode || blobGroup || credentialGroup || debugGroup || worktreeList || worktreeGroup || mediaGet || voiceModels || voiceSession || sessionRevert || sessionForm || contextUsage || permissionFlagUsage || sessionStats || sessionTitle || sessionMachineTools || generateMedia || integrationGroup || mcpGroup || automationGroup || ptyGroup || pluginGroup || machinePush || miscGroups || sessionSnapshot || generateExecute || ptyWs || persistentPty || wsLinks || mcpRuntime || mcpTools || mcpRemote || mcpModern || mcpPool || mcpExt ? gatedModel() : undefined
+const session = pluginArtifactPublish ? pluginCommandModel() : pluginPushSend ? pluginCommandModel() : pluginNpmGitPath ? pluginCommandModel() : pluginNpmGitSemver ? pluginCommandModel() : pluginNpmGit ? pluginCommandModel() : pluginNpmDeps ? pluginCommandModel() : pluginNpmReify ? pluginCommandModel() : pluginGenerate ? pluginCommandModel() : pluginTerminal ? pluginCommandModel() : pluginAutomation ? pluginCommandModel() : pluginCredential ? pluginCommandModel() : pluginPush ? pluginCommandModel() : pluginArtifactDomain ? pluginCommandModel() : pluginAisdkBuild ? aisdkBuildModel() : pluginAisdkLanguage ? pluginCommandModel() : pluginAisdk ? pluginCommandModel() : pluginWorktree ? pluginCommandModel() : pluginWebsearch ? pluginCommandModel() : pluginNpm ? pluginCommandModel() : pluginMcp ? pluginCommandModel() : pluginRpc ? pluginCommandModel() : pluginPermission ? pluginPermissionModel() : pluginIntegration ? pluginCommandModel() : pluginReference ? pluginCommandModel() : pluginSkill ? pluginCommandModel() : pluginVcs ? pluginCommandModel() : pluginProvider ? pluginCommandModel() : pluginModel ? pluginCommandModel() : pluginAgent ? pluginCommandModel() : pluginSessionGmc ? pluginCommandModel() : pluginSessionOps ? pluginCommandModel() : pluginSessionHost ? pluginCommandModel() : pluginCommand ? pluginCommandModel() : pluginHooks ? pluginHooksModel() : pluginExec ? pluginExecModel() : sessionMachineTools ? machineToolsModel() : sessionTitle ? titleModel() : sessionActive || sessionInterrupt ? gatedModel() : sessionSubagent ? subagentModel() : sessionShellBackground ? shellBackgroundModel() : sessionShell ? shellModel() : sessionSnapshot ? snapshotModel() : generateExecute ? imageGenModel() : clientMcp ? clientMcpModel() : mcpTools ? mcpCallModel() : ptyWs || persistentPty || wsLinks || mcpRuntime || mcpRemote || mcpModern || mcpPool || mcpExt ? gatedModel() : sessionWrite ? writeModel() : sessionAttach ? gatedModel() : sessionEdit ? editModel() : sessionGlob ? globModel() : sessionGrep ? grepModel() : sessionAttachMedia ? mediaModel() : sessionPatch ? patchModel() : sessionSkill ? skillModel() : permissionInteractive ? interactivePermissionModel() : sessionPermission ? permissionModel() : sessionCommand ? commandModel() : sessionAttachSkills || sessionAttachAv ? gatedModel() : sessionTools || sessionEvents || sessionMessages || sessionInboxOps || sessionMessageGet || sessionSynthetic || sessionShellUser || sessionSkillActivate || sessionCommand || sessionContext || sessionBackground ? toolsModel() : sessionGenerate || sessionSwitch || sessionRemove || sessionMove || sessionCompact || sessionList || sessionFork || sessionDiff || sessionLog || sessionViewEnv || sessionTransfer || sessionInstructions || generateText || configUpdate || projectUpdate || pushSession || spaceSubscribe || pairingMode || artifactsMode || ptySnapshot || artifactUpdated || pluginInventory || pluginUpdated || pluginOps || ptyVt || ptyVtEdit || ptyAttach || ptyColor || machineLink || jobGroup || secretMigration || skillFileWatch || vcsInitMode || locationReload || websearchMode || blobGroup || credentialGroup || debugGroup || worktreeList || worktreeGroup || mediaGet || voiceModels || voiceSession || sessionRevert || sessionForm || contextUsage || permissionFlagUsage || sessionStats || sessionTitle || sessionMachineTools || generateMedia || integrationGroup || mcpGroup || automationGroup || ptyGroup || pluginGroup || machinePush || miscGroups || sessionSnapshot || generateExecute || ptyWs || persistentPty || wsLinks || mcpRuntime || mcpTools || mcpRemote || mcpModern || mcpPool || mcpExt ? gatedModel() : undefined
 const admissionTimes = new Map<string, number>()
 try {
   if (sessionAdmission) {
@@ -185,6 +206,7 @@ try {
     await run()
   }
 } finally {
+  await npmRegistryServer?.stop(true).catch(() => {})
   await session?.close()
   await rm(root, { recursive: true, force: true })
 }
@@ -193,7 +215,7 @@ async function run(admissionPhase?: "enqueue" | "reopen") {
   const child = spawn(program, [...args, "serve", "--stdio", "--port", "0"], {
     cwd: workspace,
     env: {
-      ...(location || sessionAdmission || startup || sessionInterrupt || catalogs || catalogFull || catalogFlags || catalogEnv ? gitEnv : localEnv),
+      ...(location || sessionAdmission || startup || sessionInterrupt || catalogs || catalogFull || catalogFlags || catalogEnv || catalogLocal ? gitEnv : localEnv),
       TMPDIR: root,
       TMP: root,
       TEMP: root,
@@ -205,14 +227,22 @@ async function run(admissionPhase?: "enqueue" | "reopen") {
       OPENCODE_CONFIG_CONTENT: JSON.stringify(
         session?.config ?? (startup ? startupContent() : catalogs ? catalogContent(root) : pluginPackage ? { plugins: ["fixture-pkg@1.0.0", "./local-missing-pkg"] } : pluginNpm ? { plugins: ["fixture-pkg@1.0.0"] } : {}),
       ),
-      OPENCODE_DISABLE_PROJECT_CONFIG: startup || catalogs || pluginInventory || pluginPackage || pluginOps || pluginExec || pluginHooks || pluginCommand || pluginSessionHost || pluginSessionOps || pluginSessionGmc || pluginAgent || pluginModel || pluginProvider || pluginVcs || pluginSkill || pluginReference || pluginIntegration || pluginPermission || pluginRpc || pluginMcp || pluginWebsearch || pluginWorktree || pluginNpm ? "0" : "1",
+      OPENCODE_DISABLE_PROJECT_CONFIG: startup || catalogs || pluginInventory || pluginPackage || pluginOps || pluginExec || pluginHooks || pluginCommand || pluginSessionHost || pluginSessionOps || pluginSessionGmc || pluginAgent || pluginModel || pluginProvider || pluginVcs || pluginSkill || pluginReference || pluginIntegration || pluginPermission || pluginRpc || pluginMcp || pluginWebsearch || pluginWorktree || pluginAisdk || pluginAisdkLanguage || pluginAisdkBuild || pluginArtifactDomain || pluginPush || pluginCredential || pluginAutomation || pluginTerminal || pluginGenerate || pluginNpmReify || pluginNpmDeps || pluginNpmGit || pluginNpmGitSemver || pluginNpmGitPath || pluginPushSend || pluginArtifactPublish || pluginNpm || integrationGroup ? "0" : "1",
       OPENCODE_DISABLE_CLAUDE_CODE: catalogs ? "0" : "1",
       OPENCODE_DISABLE_MODELS_FETCH: "1",
       OPENCODE_DISABLE_FILEWATCHER: "1",
       OPENCODE_DISABLE_FFF: "1",
       OPENCODE_DB: admissionPhase ? path.join(root, "session-admission.sqlite") : ":memory:",
       ...(catalogFlags ? { OPENCODE_FLAGS: "model_speeds,model_promotions" } : secretMigration ? { OPENCODE_FLAGS: "env_secrets" } : {}),
+      ...(pluginNpmDeps && npmRegistryUrl ? { npm_config_registry: npmRegistryUrl, NPM_CONFIG_REGISTRY: npmRegistryUrl } : {}),
+      ...(pluginPushSend ? { NODE_EXTRA_CA_CERTS: path.join(root, "push-tls", "cert.pem"), SSL_CERT_FILE: path.join(root, "push-tls", "cert.pem") } : {}),
+      ...(pluginArtifactPublish ? { OPENCODE_FLAGS: "artifacts" } : {}),
+      ...(pluginNpmReify && npmRegistryUrl ? { npm_config_registry: npmRegistryUrl, NPM_CONFIG_REGISTRY: npmRegistryUrl } : {}),
       ...(catalogEnv ? { ANTHROPIC_API_KEY: "fixture-anthropic-key" } : {}),
+      // Optional warm npm cache for probes whose TS side must download
+      // packages (aisdk specs not vendored in the repo store). Unset by
+      // default: the sandbox stays fully isolated.
+      ...(process.env.OPENCODE_PROBE_NPM_CACHE ? { npm_config_cache: process.env.OPENCODE_PROBE_NPM_CACHE } : {}),
     },
     stdio: ["pipe", "pipe", "pipe"],
   })
@@ -297,6 +327,8 @@ async function run(admissionPhase?: "enqueue" | "reopen") {
               ? await recordCatalogs(url.origin, root, password)
               : catalogFull || catalogFlags || catalogEnv
                 ? await recordCatalogFull(url.origin, root, password)
+              : catalogLocal
+                ? await recordCatalogLocal(url.origin, root, password)
               : session
                 ? sessionAttachAv
                   ? await recordSessionAttachAv(url.origin, root, password, session)
@@ -360,14 +392,48 @@ async function run(admissionPhase?: "enqueue" | "reopen") {
                   ? await recordPtyColor(url.origin, root, password)
                   : ptyAttach
                   ? await recordPtyAttach(url.origin, root, password)
+                  : ptyVtEdit
+                  ? await recordPtyVtEdit(url.origin, root, password)
                   : ptyVt
                   ? await recordPtyVt(url.origin, root, password)
                   : pluginUpdated
                   ? await recordPluginUpdated(url.origin, root, password)
                   : pluginOps
                   ? await recordPluginOps(url.origin, root, password)
+                  : pluginArtifactPublish
+                  ? await recordPluginArtifactPublish(url.origin, root, password, session)
+                  : pluginPushSend
+                  ? await recordPluginPushSend(url.origin, root, password, session)
+                  : pluginNpmGitPath
+                  ? await recordPluginNpmGit(url.origin, root, password, session)
+                  : pluginNpmGitSemver
+                  ? await recordPluginNpmGit(url.origin, root, password, session)
+                  : pluginNpmGit
+                  ? await recordPluginNpmGit(url.origin, root, password, session)
+                  : pluginNpmDeps
+                  ? await recordPluginNpmDeps(url.origin, root, password, session)
+                  : pluginNpmReify
+                  ? await recordPluginNpm(url.origin, root, password, session)
                   : pluginNpm
                   ? await recordPluginNpm(url.origin, root, password, session)
+                  : pluginGenerate
+                  ? await recordPluginGenerate(url.origin, root, password, session)
+                  : pluginTerminal
+                  ? await recordPluginTerminal(url.origin, root, password, session)
+                  : pluginAutomation
+                  ? await recordPluginAutomation(url.origin, root, password, session)
+                  : pluginCredential
+                  ? await recordPluginCredential(url.origin, root, password, session)
+                  : pluginPush
+                  ? await recordPluginPush(url.origin, root, password, session)
+                  : pluginArtifactDomain
+                  ? await recordPluginArtifactDomain(url.origin, root, password, session)
+                  : pluginAisdkBuild
+                  ? await recordPluginAisdkBuild(url.origin, root, password, session, root)
+                  : pluginAisdkLanguage
+                  ? await recordPluginAisdkLanguage(url.origin, root, password, session)
+                  : pluginAisdk
+                  ? await recordPluginAisdk(url.origin, root, password, session)
                   : pluginWorktree
                   ? await recordPluginWorktree(url.origin, root, password, session)
                   : pluginWebsearch
@@ -429,7 +495,7 @@ async function run(admissionPhase?: "enqueue" | "reopen") {
                   : mcpGroup
                   ? await recordMcpGroup(url.origin, root, password, session)
                   : integrationGroup
-                  ? await recordIntegrationGroup(url.origin, root, password)
+                  ? await recordIntegrationGroup(url.origin, root, password, session)
                   : generateMedia
                   ? await recordGenerateMedia(url.origin, root, password, session)
                   : sessionMachineTools
@@ -707,6 +773,518 @@ async function prepareNpmCache(root: string) {
   const install = Bun.spawnSync(["npm", "install", "--prefix", genRoot, "--ignore-scripts", "--no-audit", "--no-fund", srcDir], { env: { ...process.env, HOME: root } })
   assert.equal(install.exitCode, 0, `npm install failed: ${install.stderr?.toString()}`)
   await writeFile(path.join(root, "opencode.json"), JSON.stringify({ plugins: ["fixture-pkg@1.0.0"] }) + "\n")
+  return root
+}
+
+async function prepareNpmRegistry(root: string) {
+  // Local registry fixture: packument + tarball for a tiny plugin
+  // package, served over HTTP. Nothing is seeded into the npm cache;
+  // both servers must reify the spec themselves.
+  const srcDir = path.join(root, "registry-pkg-src", "package")
+  await mkdir(srcDir, { recursive: true })
+  await writeFile(
+    path.join(srcDir, "package.json"),
+    JSON.stringify({ name: "fixture-reg-pkg", version: "1.2.3", type: "module", exports: { ".": "./server.js" } }) + "\n",
+  )
+  await writeFile(
+    path.join(srcDir, "server.js"),
+    "export default { id: \"fixture.reg-pkg\", async setup(ctx) { await ctx.command.transform((editor) => { editor.add({ name: \"npm-run\", description: \"Run via the reified registry package\", execute: async (input) => { await ctx.session.synthetic({ sessionID: input.sessionID, text: \"npm-ran\", delivery: \"steer\" }) } }) }) } }\n",
+  )
+  const packed = Bun.spawnSync(["tar", "-czf", "-", "-C", path.join(root, "registry-pkg-src"), "package"], { env: { ...process.env, HOME: root } })
+  assert.equal(packed.exitCode, 0, `tar failed: ${packed.stderr?.toString()}`)
+  const tarball = Buffer.from(packed.stdout)
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    routes: {
+      "/fixture-reg-pkg": {
+        GET: (request) => {
+          const base = new URL(request.url).origin
+          return Response.json({
+            name: "fixture-reg-pkg",
+            "dist-tags": { latest: "1.2.3" },
+            versions: {
+              "1.2.3": {
+                name: "fixture-reg-pkg",
+                version: "1.2.3",
+                dist: { tarball: `${base}/fixture-reg-pkg/-/fixture-reg-pkg-1.2.3.tgz` },
+              },
+            },
+          })
+        },
+      },
+      "/fixture-reg-pkg/-/fixture-reg-pkg-1.2.3.tgz": {
+        GET: () => new Response(tarball, { headers: { "content-type": "application/octet-stream" } }),
+      },
+    },
+  })
+  npmRegistryServer = server
+  npmRegistryUrl = server.url.href.replace(/\/$/, "")
+  await writeFile(path.join(root, "opencode.json"), JSON.stringify({ plugins: ["fixture-reg-pkg@1.2.3"] }) + "\n")
+  return root
+}
+
+async function prepareNpmDepsRegistry(root: string) {
+  // Registry fixture with a dependency edge: fixture-main-pkg@2.0.0
+  // depends on fixture-dep-pkg@0.1.0 exactly. Config asks for
+  // fixture-main-pkg@latest; nothing is seeded into the npm cache.
+  const pack = async (name: string, version: string, body: Record<string, unknown>, serverJs: string) => {
+    const dir = path.join(root, "registry-pkgs", name.replace("/", "__"), "package")
+    await mkdir(dir, { recursive: true })
+    await writeFile(path.join(dir, "package.json"), JSON.stringify({ name, version, type: "module", exports: { ".": "./server.js" }, ...body }) + "\n")
+    await writeFile(path.join(dir, "server.js"), serverJs)
+    const packed = Bun.spawnSync(["tar", "-czf", "-", "-C", path.join(root, "registry-pkgs", name.replace("/", "__")), "package"], { env: { ...process.env, HOME: root } })
+    assert.equal(packed.exitCode, 0, `tar ${name} failed: ${packed.stderr?.toString()}`)
+    return Buffer.from(packed.stdout)
+  }
+  const depTarball = await pack(
+    "fixture-dep-pkg",
+    "0.1.0",
+    {},
+    "export default { id: \"fixture.dep-pkg\" }\n",
+  )
+  const mainTarball = await pack(
+    "fixture-main-pkg",
+    "2.0.0",
+    { dependencies: { "fixture-dep-pkg": "0.1.0" } },
+    "export default { id: \"fixture.main-pkg\", async setup(ctx) { await ctx.command.transform((editor) => { editor.add({ name: \"main-run\", description: \"Run via the main package\", execute: async (input) => { await ctx.session.synthetic({ sessionID: input.sessionID, text: \"main-ran\", delivery: \"steer\" }) } }) }) } }\n",
+  )
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    routes: {
+      "/fixture-dep-pkg": {
+        GET: (request) => {
+          const base = new URL(request.url).origin
+          return Response.json({
+            name: "fixture-dep-pkg",
+            "dist-tags": { latest: "0.1.0" },
+            versions: { "0.1.0": { name: "fixture-dep-pkg", version: "0.1.0", dist: { tarball: `${base}/fixture-dep-pkg/-/fixture-dep-pkg-0.1.0.tgz` } } },
+          })
+        },
+      },
+      "/fixture-dep-pkg/-/fixture-dep-pkg-0.1.0.tgz": { GET: () => new Response(depTarball, { headers: { "content-type": "application/octet-stream" } }) },
+      "/fixture-main-pkg": {
+        GET: (request) => {
+          const base = new URL(request.url).origin
+          return Response.json({
+            name: "fixture-main-pkg",
+            "dist-tags": { latest: "2.0.0" },
+            versions: { "2.0.0": { name: "fixture-main-pkg", version: "2.0.0", dependencies: { "fixture-dep-pkg": "0.1.0" }, dist: { tarball: `${base}/fixture-main-pkg/-/fixture-main-pkg-2.0.0.tgz` } } },
+          })
+        },
+      },
+      "/fixture-main-pkg/-/fixture-main-pkg-2.0.0.tgz": { GET: () => new Response(mainTarball, { headers: { "content-type": "application/octet-stream" } }) },
+    },
+  })
+  npmRegistryServer = server
+  npmRegistryUrl = server.url.href.replace(/\/$/, "")
+  await writeFile(path.join(root, "opencode.json"), JSON.stringify({ plugins: ["fixture-main-pkg@latest"] }) + "\n")
+  return root
+}
+
+async function recordPluginArtifactPublish(
+  origin: string,
+  root: string,
+  password: string,
+  fixture: ReturnType<typeof pluginCommandModel>,
+) {
+  const records: { name: string; status?: number; body: unknown }[] = []
+  const exchange = sessionExchange(origin, password)
+  const pluginDir = path.join(root, ".opencode", "plugin", "artifact-publish-plugin")
+  await mkdir(pluginDir, { recursive: true })
+  await writeFile(
+    path.join(pluginDir, "server.js"),
+    [
+      "export default {",
+      "  id: \"fixture.artpub\",",
+      "  async setup(ctx) {",
+      "    await ctx.experimental.artifact.transform((editor) => {",
+      "      editor.add({",
+      "        id: \"fixture-fake\",",
+      "        name: \"Fixture Files\",",
+      "        capabilities: [\"static\"],",
+      "        audiences: [\"local\", \"private\", \"public\"],",
+      "        defaultAudience: \"private\",",
+      "        prompt: \"Fixture prompt.\",",
+      "        destination: async (target) => \"fixture:\" + target.id,",
+      "        create: async (input) => { await ctx.storage.set(\"art-created\", input.destination + \":\" + input.title + \":\" + input.visibility); return { url: \"https://example.invalid/\" + input.id, receipt: { ref: input.id } } },",
+      "        update: async (id, input) => { await ctx.storage.set(\"art-updated\", id + \":\" + input.title); return { url: \"https://example.invalid/\" + id + \"/v2\", receipt: { ref: id + \"-2\" } } },",
+      "        read: async (id) => { await ctx.storage.set(\"art-read\", id); const encoder = new TextEncoder(); return { \"index.html\": encoder.encode(\"<h1>live</h1>\") } },",
+      "        delete: async (id) => { await ctx.storage.set(\"art-deleted\", id) },",
+      "      })",
+      "    })",
+      "    await ctx.command.transform((editor) => {",
+      "      editor.add({",
+      "        name: \"artpub-run\",",
+      "        description: \"Report artifact provider calls\",",
+      "        execute: async (input) => {",
+      "          const created = await ctx.storage.get(\"art-created\")",
+      "          const updated = await ctx.storage.get(\"art-updated\")",
+      "          const read = await ctx.storage.get(\"art-read\")",
+      "          const deleted = await ctx.storage.get(\"art-deleted\")",
+      "          await ctx.session.synthetic({ sessionID: input.sessionID, text: \"artpub:\" + String(created) + \"|\" + String(updated) + \"|\" + String(read) + \"|\" + String(deleted), delivery: \"steer\" })",
+      "        },",
+      "      })",
+      "    })",
+      "  },",,
+      "}",
+      "",
+    ].join("\n"),
+  )
+  const api = async (route: string, method = "GET", body?: unknown) => {
+    const reply = await exchange(route, method, body)
+    assert.ok(reply.status >= 200 && reply.status < 300, `${method} ${route}: ${JSON.stringify(reply)}`)
+    return reply.body?.data
+  }
+  type Info = { id: string; provider: string; title: string; url: string; visibility?: string }
+  const id = "ses_plugin_artpub"
+  await api("/api/session", "POST", { id, agent: "build", location: { directory: root }, model: fixture.model })
+  await api(`/api/session/${id}/prompt`, "POST", { id: "msg_artpub_warm", text: "Warm the model." })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const created = (await api("/api/experimental/artifacts", "POST", {
+    title: "Fixture Page",
+    provider: "fixture-fake",
+    files: { "index.html": "<h1>hello</h1>" },
+  })) as Info
+  const updated = (await api(`/api/experimental/artifacts/${created.id}`, "PATCH", {
+    title: "Fixture Page V2",
+    files: { "index.html": "<h1>hello v2</h1>" },
+  })) as Info
+  const listed = (await api(`/api/experimental/artifacts/${created.id}`)) as { info: Info; files: Record<string, string>; source: string }
+  const removed = await exchange(`/api/experimental/artifacts/${created.id}`, "DELETE")
+  assert.equal(removed.status, 204, `remove: ${JSON.stringify(removed)}`)
+  const ran = await exchange(`/api/session/${id}/command`, "POST", { name: "artpub-run", text: "go" })
+  records.push({ name: "plugin artifact publish invoked", status: ran.status, body: ran.body })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const messages = (await api(`/api/session/${id}/message`)) as { messages?: { type: string; content?: { type: string; text?: string }[] }[] } | unknown[]
+  const flat = JSON.stringify(messages)
+  records.push({
+    name: "plugin artifact publish outcome",
+    status: 200,
+    body: {
+      createdProvider: created.provider,
+      createdUrlForm: created.url.startsWith("https://example.invalid/"),
+      updatedTitle: updated.title,
+      getSource: listed.source,
+      getLive: listed.files["index.html"]?.includes("live") ?? false,
+      callsRecorded: flat.includes("artpub:fixture:") && flat.includes("Fixture Page V2") && flat.includes(created.id),
+    },
+  })
+  return records
+}
+
+async function recordPluginPushSend(
+  origin: string,
+  root: string,
+  password: string,
+  fixture: ReturnType<typeof pluginCommandModel>,
+) {
+  const records: { name: string; status?: number; body: unknown }[] = []
+  const exchange = sessionExchange(origin, password)
+  const { createECDH, hkdfSync, createDecipheriv } = await import("node:crypto")
+  const phone = createECDH("prime256v1")
+  phone.generateKeys()
+  const phonePublicKey = phone.getPublicKey().toString("base64")
+  const DEVICE_ID = "123e4567-e89b-42d3-a456-426614174000"
+  const certDir = path.join(root, "push-tls")
+  await mkdir(certDir, { recursive: true })
+  assert.equal(
+    Bun.spawnSync([
+      "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+      "-keyout", path.join(certDir, "key.pem"), "-out", path.join(certDir, "cert.pem"),
+      "-days", "2", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1", "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "extendedKeyUsage=serverAuth",
+    ], { env: { ...process.env, HOME: root } }).exitCode,
+    0,
+  )
+  const key = await readFile(path.join(certDir, "key.pem"))
+  const cert = await readFile(path.join(certDir, "cert.pem"))
+  type Received = { box: string; silent?: boolean; plaintext: string | null }
+  const received: Received[] = []
+  const receiver = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    tls: { key: key.toString(), cert: cert.toString() },
+    routes: {
+      "/push-callback": {
+        POST: async (request) => {
+          const payload = (await request.json()) as { box: string; silent?: boolean }
+          received.push({ box: payload.box, silent: payload.silent, plaintext: null })
+          return new Response(null, { status: 200 })
+        },
+      },
+    },
+  })
+  const decrypt = (box: string, serverPublicKeyB64: string): string | null => {
+    try {
+      const shared = phone.computeSecret(Buffer.from(serverPublicKeyB64, "base64"))
+      const secret = Buffer.from(hkdfSync("sha256", shared, Buffer.from(DEVICE_ID, "utf8"), "OpenCode mobile notifications v2", 32))
+      const raw = Buffer.from(box, "base64")
+      const decipher = createDecipheriv("aes-256-gcm", secret, raw.subarray(0, 12))
+      decipher.setAAD(Buffer.from(`OpenCode mobile notifications v2:${DEVICE_ID}`, "utf8"))
+      decipher.setAuthTag(raw.subarray(raw.length - 16))
+      return Buffer.concat([decipher.update(raw.subarray(12, raw.length - 16)), decipher.final()]).toString("utf8")
+    } catch {
+      return null
+    }
+  }
+  const pluginDir = path.join(root, ".opencode", "plugin", "push-send-plugin")
+  await mkdir(pluginDir, { recursive: true })
+  await writeFile(
+    path.join(pluginDir, "server.js"),
+    [
+      "export default {",
+      "  id: \"fixture.push-send\",",
+      "  async setup(ctx) {",
+      "    await ctx.experimental.push.hook(\"send\", async (event) => {",
+      "      event.title = \"Mutated Title\"",
+      "    })",
+      "    await ctx.command.transform((editor) => {",
+      "      editor.add({",
+      "        name: \"push-send-run\",",
+      "        description: \"Send a phone notification via the plugin host\",",
+      "        execute: async (input) => {",
+      "          await ctx.experimental.push.send({ id: \"fixture-notif-send\", sessionID: input.sessionID, title: \"Original\", body: \"Hello body\" })",
+      "          await ctx.experimental.push.clear([\"fixture-notif-send\"])",
+      "          await ctx.storage.set(\"push-send-flow\", \"sent+cleared\")",
+      "          const seen = await ctx.storage.get(\"push-send-flow\")",
+      "          await ctx.session.synthetic({ sessionID: input.sessionID, text: \"push-send-seen:\" + String(seen), delivery: \"steer\" })",
+      "        },",
+      "      })",
+      "    })",
+      "  },",,
+      "}",
+      "",
+    ].join("\n"),
+  )
+  const api = async (route: string, method = "GET", body?: unknown) => {
+    const reply = await exchange(route, method, body)
+    assert.ok(reply.status >= 200 && reply.status < 300, `${method} ${route}: ${JSON.stringify(reply)}`)
+    return reply.body?.data
+  }
+  const registered = (await api(`/api/experimental/push/device/${DEVICE_ID}`, "PUT", {
+    callbackURL: `https://127.0.0.1:${receiver.port}/push-callback`,
+    expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+    publicKey: phonePublicKey,
+    platform: "android",
+    name: "Fixture phone",
+  })) as { publicKey?: string }
+  assert.ok(registered.publicKey, "registration must return the server public key")
+  const serverPublicKey = registered.publicKey
+  const id = "ses_plugin_push_send"
+  await api("/api/session", "POST", { id, agent: "build", location: { directory: root }, model: fixture.model })
+  await api(`/api/session/${id}/prompt`, "POST", { id: "msg_push_send_warm", text: "Warm the model." })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const ran = await exchange(`/api/session/${id}/command`, "POST", { name: "push-send-run", text: "go" })
+  records.push({ name: "plugin push-send invoked", status: ran.status, body: ran.body })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  for (let attempt = 0; attempt < 40 && received.length < 2; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  for (const item of received) {
+    item.plaintext = decrypt(item.box, serverPublicKey)
+  }
+  const first = received[0]
+  const firstMessage = first?.plaintext ? (JSON.parse(first.plaintext) as { title?: string; body?: string; type?: string }) : null
+  const second = received[1]
+  const secondMessage = second?.plaintext ? (JSON.parse(second.plaintext) as { type?: string; ids?: string[] }) : null
+  const messages = (await api(`/api/session/${id}/message`)) as { messages?: { type: string; content?: { type: string; text?: string }[] }[] } | unknown[]
+  const flat = JSON.stringify(messages)
+  records.push({
+    name: "plugin push-send outcome",
+    status: 200,
+    body: {
+      flowRecorded: flat.includes("push-send-seen:sent+cleared"),
+      delivered: firstMessage?.title === "Mutated Title" && firstMessage?.body === "Hello body" && firstMessage?.type === "plugin",
+      silentFirst: first?.silent === undefined,
+      cleared: secondMessage?.type === "clear" && secondMessage?.ids?.includes("fixture-notif-send") === true && second?.silent === true,
+    },
+  })
+  await receiver.stop(true)
+  return records
+}
+
+async function recordPluginNpmDeps(
+  origin: string,
+  root: string,
+  password: string,
+  fixture: ReturnType<typeof pluginCommandModel>,
+) {
+  const records: { name: string; status?: number; body: unknown }[] = []
+  const exchange = sessionExchange(origin, password)
+  const loc = `?location[directory]=${encodeURIComponent(root)}`
+  type PluginRow = { id?: string; source: { type: string; target?: string; version?: string; outdated?: boolean } }
+  let data: PluginRow[] = []
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const reply = await exchange(`/api/plugin${loc}`)
+    assert.equal(reply.status, 200, `plugin npm deps poll: ${JSON.stringify(reply)}`)
+    data = (reply.body?.data ?? []) as PluginRow[]
+    if (data.some((row) => row.source.type === "package")) break
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
+  const pkg = data.find((row) => row.source.type === "package")
+  records.push({
+    name: "plugin npm deps inventory row",
+    status: 200,
+    body: {
+      found: pkg !== undefined,
+      id: pkg?.id ?? null,
+      target: pkg?.source.target ?? null,
+      stateStatus: pkg ? (data.some((row) => row.id === pkg.id) ? "listed" : "missing") : null,
+    },
+  })
+  const api = async (route: string, method = "GET", body?: unknown) => {
+    const reply = await exchange(route, method, body)
+    assert.ok(reply.status >= 200 && reply.status < 300, `${method} ${route}: ${JSON.stringify(reply)}`)
+    return reply.body?.data
+  }
+  const id = "ses_plugin_npm_deps"
+  await api("/api/session", "POST", { id, agent: "build", location: { directory: root }, model: fixture.model })
+  const ran = await exchange(`/api/session/${id}/command`, "POST", { name: "main-run", text: "go" })
+  records.push({ name: "plugin npm deps invoked", status: ran.status, body: ran.body })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const messages = (await api(`/api/session/${id}/message`)) as { messages?: { type: string; content?: { type: string; text?: string }[] }[] } | unknown[]
+  records.push({
+    name: "plugin npm deps outcome",
+    status: 200,
+    body: { ran: JSON.stringify(messages).includes("main-ran") },
+  })
+  return records
+}
+
+async function prepareNpmGitRepo(root: string) {
+  // Local git fixture: a plugin package in a git repo, referenced by
+  // a `git+file://` spec. Nothing is seeded into the npm cache.
+  const repo = path.join(root, "git-pkg-repo")
+  await mkdir(repo, { recursive: true })
+  await gitFixture(repo, ["init", "-b", "main"])
+  await gitFixture(repo, ["config", "user.email", "fixture@example.invalid"])
+  await gitFixture(repo, ["config", "user.name", "Fixture"])
+  await writeFile(
+    path.join(repo, "package.json"),
+    JSON.stringify({ name: "fixture-git-pkg", version: "0.3.0", type: "module", exports: { ".": "./server.js" } }) + "\n",
+  )
+  await writeFile(
+    path.join(repo, "server.js"),
+    "export default { id: \"fixture.git-pkg\", async setup(ctx) { await ctx.command.transform((editor) => { editor.add({ name: \"git-run\", description: \"Run via the git-installed package\", execute: async (input) => { await ctx.session.synthetic({ sessionID: input.sessionID, text: \"git-ran\", delivery: \"steer\" }) } }) }) } }\n",
+  )
+  await gitFixture(repo, ["add", "."])
+  await gitFixture(repo, ["commit", "-m", "initial"])
+  const spec = `git+file://${repo}#main`
+  await writeFile(path.join(root, "opencode.json"), JSON.stringify({ plugins: [spec] }) + "\n")
+  return root
+}
+
+async function prepareNpmGitPathRepo(root: string) {
+  // Like prepareNpmGitRepo, but the installable package lives in a
+  // subdirectory: the repo root carries a decoy manifest (different
+  // name, no plugin) and the real package sits at `packages/plugin`.
+  // The spec's `#path:` fragment must select the subdir as the root.
+  const repo = path.join(root, "git-path-repo")
+  const sub = path.join(repo, "packages", "plugin")
+  await mkdir(sub, { recursive: true })
+  await gitFixture(repo, ["init", "-b", "main"])
+  await gitFixture(repo, ["config", "user.email", "fixture@example.invalid"])
+  await gitFixture(repo, ["config", "user.name", "Fixture"])
+  await writeFile(
+    path.join(repo, "package.json"),
+    JSON.stringify({ name: "fixture-git-root-wrong", version: "9.9.9", type: "module" }) + "\n",
+  )
+  await writeFile(
+    path.join(sub, "package.json"),
+    JSON.stringify({ name: "fixture-git-pkg", version: "0.3.0", type: "module", exports: { ".": "./server.js" } }) + "\n",
+  )
+  await writeFile(
+    path.join(sub, "server.js"),
+    "export default { id: \"fixture.git-pkg\", async setup(ctx) { await ctx.command.transform((editor) => { editor.add({ name: \"git-run\", description: \"Run via the git-installed package\", execute: async (input) => { await ctx.session.synthetic({ sessionID: input.sessionID, text: \"git-ran\", delivery: \"steer\" }) } }) }) } }\n",
+  )
+  await gitFixture(repo, ["add", "."])
+  await gitFixture(repo, ["commit", "-m", "initial"])
+  const spec = `git+file://${repo}#path:packages/plugin`
+  await writeFile(path.join(root, "opencode.json"), JSON.stringify({ plugins: [spec] }) + "\n")
+  return root
+}
+
+async function recordPluginNpmGit(
+  origin: string,
+  root: string,
+  password: string,
+  fixture: ReturnType<typeof pluginCommandModel>,
+) {
+  const records: { name: string; status?: number; body: unknown }[] = []
+  const exchange = sessionExchange(origin, password)
+  const loc = `?location[directory]=${encodeURIComponent(root)}`
+  type PluginRow = { id?: string; source: { type: string; target?: string; version?: string; outdated?: boolean } }
+  let data: PluginRow[] = []
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const reply = await exchange(`/api/plugin${loc}`)
+    assert.equal(reply.status, 200, `plugin npm git poll: ${JSON.stringify(reply)}`)
+    data = (reply.body?.data ?? []) as PluginRow[]
+    if (data.some((row) => row.source.type === "package")) break
+    await new Promise((resolve) => setTimeout(resolve, 250))
+  }
+  const pkg = data.find((row) => row.source.type === "package")
+  records.push({
+    name: "plugin npm git inventory row",
+    status: 200,
+    body: {
+      found: pkg !== undefined,
+      id: pkg?.id ?? null,
+      targetForm: pkg?.source.target?.startsWith("git+") ?? null,
+      stateStatus: pkg ? "listed" : null,
+    },
+  })
+  const api = async (route: string, method = "GET", body?: unknown) => {
+    const reply = await exchange(route, method, body)
+    assert.ok(reply.status >= 200 && reply.status < 300, `${method} ${route}: ${JSON.stringify(reply)}`)
+    return reply.body?.data
+  }
+  const id = "ses_plugin_npm_git"
+  await api("/api/session", "POST", { id, agent: "build", location: { directory: root }, model: fixture.model })
+  await api(`/api/session/${id}/prompt`, "POST", { id: "msg_git_warm", text: "Warm the model." })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const ran = await exchange(`/api/session/${id}/command`, "POST", { name: "git-run", text: "go" })
+  records.push({ name: "plugin npm git invoked", status: ran.status, body: ran.body })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const messages = (await api(`/api/session/${id}/message`)) as { messages?: { type: string; content?: { type: string; text?: string }[] }[] } | unknown[]
+  records.push({
+    name: "plugin npm git outcome",
+    status: 200,
+    body: {
+      ran: JSON.stringify(messages).includes("git-ran"),
+      ...(pluginNpmGitSemver ? { resolved010: JSON.stringify(messages).includes("git-ran-0.1.0") } : {}),
+    },
+  })
+  return records
+}
+
+async function prepareNpmGitSemverRepo(root: string) {
+  // Local git fixture with semver tags: v0.1.0, v0.2.0, v1.0.0 on
+  // successive commits. The config spec asks for `#semver:^0.1.0`,
+  // which must resolve to the v0.2.0 commit (highest satisfying).
+  const repo = path.join(root, "git-semver-repo")
+  await mkdir(repo, { recursive: true })
+  await gitFixture(repo, ["init", "-b", "main"])
+  await gitFixture(repo, ["config", "user.email", "fixture@example.invalid"])
+  await gitFixture(repo, ["config", "user.name", "Fixture"])
+  const writePkg = async (version: string, marker: string) => {
+    await writeFile(
+      path.join(repo, "package.json"),
+      JSON.stringify({ name: "fixture-git-semver-pkg", version, type: "module", exports: { ".": "./server.js" } }) + "\n",
+    )
+    await writeFile(
+      path.join(repo, "server.js"),
+      "export default { id: \"fixture.git-semver-pkg\", async setup(ctx) { await ctx.command.transform((editor) => { editor.add({ name: \"git-run\", description: \"Run via the git semver package\", execute: async (input) => { await ctx.session.synthetic({ sessionID: input.sessionID, text: \"git-ran-marker\", delivery: \"steer\" }) } }) }) } }\n".replace("git-ran-marker", "git-ran-" + marker),
+    )
+    await gitFixture(repo, ["add", "."])
+    await gitFixture(repo, ["commit", "-m", `v${version}`])
+    await gitFixture(repo, ["tag", `v${version}`])
+  }
+  await writePkg("0.1.0", "0.1.0")
+  await writePkg("0.2.0", "0.2.0")
+  await writePkg("1.0.0", "1.0.0")
+  const spec = `git+file://${repo}#semver:^0.1.0`
+  await writeFile(path.join(root, "opencode.json"), JSON.stringify({ plugins: [spec] }) + "\n")
   return root
 }
 
@@ -1094,6 +1672,112 @@ function catalogContent(root: string) {
   }
 }
 
+// Local provider discovery (ollama/lmstudio/vllm defaults): mocks on the
+// default ports answer the same shapes the TS plugins consume; the recorder
+// polls until all three providers appear, then records provider/model lists.
+async function recordCatalogLocal(origin: string, root: string, password: string) {
+  const { createServer } = await import("node:http")
+  const json = (res: import("node:http").ServerResponse, obj: unknown) => {
+    res.writeHead(200, { "content-type": "application/json" })
+    res.end(JSON.stringify(obj))
+  }
+  const ollamaHits: string[] = []
+  const ollama = createServer((req, res) => {
+    const p = new URL(req.url ?? "/", "http://x").pathname
+    ollamaHits.push(`${req.method} ${p}`)
+    if (req.method === "GET" && p === "/api/tags")
+      return json(res, {
+        models: [
+          { name: "llama3.1:8b", model: "llama3.1:8b", modified_at: "2024-01-01T00:00:00Z", size: 4661224676, digest: "sha256:aaa", details: { format: "gguf", family: "llama", families: ["llama"], parameter_size: "8B", quantization_level: "Q4_K_M" } },
+          { name: "embed-only", model: "embed-only", modified_at: "2024-01-01T00:00:00Z", size: 100, digest: "sha256:bbb", details: { format: "gguf", family: "nomic", parameter_size: "137M", quantization_level: "Q8_0" } },
+        ],
+      })
+    if (req.method === "POST" && p === "/api/show") {
+      let body = ""
+      req.on("data", (c) => (body += c))
+      req.on("end", () => {
+        const model = JSON.parse(body || "{}").model
+        if (model === "llama3.1:8b")
+          return json(res, { capabilities: ["completion", "tools"], details: { format: "gguf", family: "llama", families: ["llama"], parameter_size: "8B", quantization_level: "Q4_K_M" }, model_info: { "llama.context_length": 131072 } })
+        return json(res, { capabilities: ["embedding"], details: { format: "gguf", family: "nomic", parameter_size: "137M", quantization_level: "Q8_0" } })
+      })
+      return
+    }
+    res.writeHead(404, { "content-type": "application/json" }); res.end("{}")
+  })
+  const lmstudio = createServer((req, res) => {
+    const p = new URL(req.url ?? "/", "http://x").pathname
+    if (req.method === "GET" && p === "/api/v1/models")
+      return json(res, {
+        models: [
+          { type: "llm", key: "lm-model-a", display_name: "LM Model A", architecture: "llama", loaded_instances: [{ config: { context_length: 4096 } }], max_context_length: 8192, capabilities: { vision: true, trained_for_tool_use: true } },
+          { type: "embedding", key: "lm-embed", display_name: "LM Embed", loaded_instances: [], max_context_length: 512 },
+          { type: "decision", key: "lm-decision", display_name: "LM Decision", loaded_instances: [], max_context_length: null },
+        ],
+      })
+    res.writeHead(404, { "content-type": "application/json" }); res.end("{}")
+  })
+  const vllm = createServer((req, res) => {
+    const p = new URL(req.url ?? "/", "http://x").pathname
+    if (req.method === "GET" && p === "/health") return json(res, {})
+    if (req.method === "GET" && p === "/v1/models")
+      return json(res, {
+        data: [
+          { id: "vllm-model-a", owned_by: "vllm", max_model_len: 32768 },
+          { id: "other-model", owned_by: "someone-else", max_model_len: 1024 },
+        ],
+      })
+    res.writeHead(404, { "content-type": "application/json" }); res.end("{}")
+  })
+  const servers = [ollama, lmstudio, vllm]
+  const ports = [11434, 1234, 8000]
+  try {
+    for (let i = 0; i < servers.length; i++) {
+      await new Promise<void>((resolve, reject) => {
+        servers[i]!.once("error", reject)
+        servers[i]!.listen(ports[i], "127.0.0.1", resolve)
+      })
+    }
+    const auth = `opencode:${password}`
+    const get = async (route: string) => {
+      const reply = await info(new URL(route, origin), auth)
+      return { reply, body: reply.body === "" ? null : JSON.parse(reply.body) }
+    }
+    const wanted = ["ollama", "lmstudio", "vllm"]
+    let providers: { reply: { status: number }; body: { data?: { id: string }[] } } | null = null
+    let models: { reply: { status: number }; body: { data?: { providerID: string; id: string }[] } } | null = null
+    for (let attempt = 0; attempt < 120; attempt++) {
+      providers = await get("/api/provider")
+      models = await get("/api/model")
+      const ids = (providers.body?.data ?? []).map((p) => p.id)
+      if (wanted.every((w) => ids.includes(w))) break
+      await Bun.sleep(500)
+    }
+    assert.ok(providers && models, "local discovery never settled")
+    const providerRows = (providers.body.data ?? []).map((p) => p.id).sort()
+    const modelRows = (models.body.data ?? [])
+      .filter((m) => wanted.includes(m.providerID))
+      .map((m) => `${m.providerID}/${m.id}`)
+      .sort()
+    const ollamaProvider = (providers.body.data ?? []).find((p) => p.id === "ollama")
+    const lmProvider = (providers.body.data ?? []).find((p) => p.id === "lmstudio")
+    const vllmProvider = (providers.body.data ?? []).find((p) => p.id === "vllm")
+    // TS polls discovery in the background (30s schedule + onSwitch), so a slow
+    // TS boot can add a second discovery round before the probe reads. Report
+    // only the final round's hits, which is what product behavior guarantees.
+    const lastRound = ollamaHits.lastIndexOf("GET /api/tags")
+    const finalRoundHits = lastRound === -1 ? ollamaHits : ollamaHits.slice(lastRound)
+    return [
+      { name: "local providers present", status: 200, body: { providers: providerRows } },
+      { name: "local models present", status: 200, body: { models: modelRows } },
+      { name: "local provider shapes", status: 200, body: { ollama: ollamaProvider ?? null, lmstudio: lmProvider ?? null, vllm: vllmProvider ?? null } },
+      { name: "local model details", status: 200, body: { models: (models.body.data ?? []).filter((m) => wanted.includes(m.providerID)).sort((a, b) => `${a.providerID}/${a.id}`.localeCompare(`${b.providerID}/${b.id}`)), ollamaHits: finalRoundHits } },
+    ]
+  } finally {
+    for (const server of servers) await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+}
+
 async function recordCatalogFull(origin: string, root: string, password: string) {
   const records: unknown[] = []
   const auth = `opencode:${password}`
@@ -1124,6 +1808,11 @@ async function recordCatalogFull(origin: string, root: string, password: string)
   assert.equal(models.reply.status, 200, JSON.stringify(models.body).slice(0, 400))
   const fallback = await sample("model default", "/api/model/default")
   assert.equal(fallback.reply.status, 200)
+  // Env mode only: env connection lands on the connected provider only.
+  if ((globalThis as { __catalogEnvMode?: boolean }).__catalogEnvMode) {
+    await sample("integration get opencode (env)", "/api/integration/opencode")
+    await sample("integration get anthropic (env)", "/api/integration/anthropic")
+  }
   await sample("provider unauthorized", "/api/provider")
   return records
 }
@@ -1543,7 +2232,10 @@ function gatedModel() {
 
 function titleModel() {
   const model = { providerID: "session-fixture", id: "fixture-model" }
+  const altModel = { providerID: "session-fixture", id: "fixture-alt-model" }
   const title = "Fixture generated title"
+  const altTitle = "Fixture alt generated title"
+  const seenModels: string[] = []
   let calls = 0
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -1552,11 +2244,13 @@ function titleModel() {
       "/v1/chat/completions": {
         POST: async (request) => {
           const input = await request.json()
-          assert.equal(input.model, model.id)
+          assert.ok(input.model === model.id || input.model === altModel.id, `unexpected model ${input.model}`)
+          seenModels.push(String(input.model))
           calls += 1
+          const content = input.model === altModel.id ? altTitle : title
           const chunks = [
             { choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }] },
-            { choices: [{ index: 0, delta: { content: title }, finish_reason: null }] },
+            { choices: [{ index: 0, delta: { content }, finish_reason: null }] },
             { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
             { choices: [], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } },
           ]
@@ -1570,7 +2264,10 @@ function titleModel() {
   })
   return {
     model,
+    altModel,
     title,
+    altTitle,
+    seenModels,
     get calls() {
       return calls
     },
@@ -1589,6 +2286,11 @@ function titleModel() {
           models: {
             [model.id]: {
               name: "Fixture model",
+              capabilities: { input: ["text"], output: ["text"] },
+              limit: { context: 32_000, output: 2_000 },
+            },
+            [altModel.id]: {
+              name: "Fixture alt model",
               capabilities: { input: ["text"], output: ["text"] },
               limit: { context: 32_000, output: 2_000 },
             },
@@ -1652,6 +2354,35 @@ async function recordSessionTitle(
   // Regenerating again with the same model answer keeps the title (no change, still 204).
   const regen2 = await exchange(`/api/session/${id}`, "PATCH", { title: "" })
   records.push({ name: "title regen again same answer", status: regen2.status, body: { after: titleOf(await api(`/api/session/${id}`)) } })
+
+  // No session model and no title-agent model: TS falls back to the
+  // session's last assistant model (`store.lastModel`) before the
+  // global default. Run one step on the alt model, then switch the
+  // session model off so only lastModel can pick it.
+  const lastId = "ses_title_lastmodel"
+  await api("/api/session", "POST", {
+    id: lastId,
+    agent: "build",
+    location: { directory: root },
+    model: fixture.altModel,
+  })
+  await api(`/api/session/${lastId}/prompt`, "POST", { id: "msg_title_last_first", text: "Summarize the outage timeline please." })
+  await api(`/api/experimental/session/${lastId}/wait`, "POST")
+  const cleared = await exchange(`/api/session/${lastId}`, "PATCH", { model: null })
+  await api(`/api/session/${lastId}/prompt`, "POST", { id: "msg_title_last_second", text: "And the follow-up steps taken." })
+  await api(`/api/experimental/session/${lastId}/wait`, "POST")
+  const seenBefore = [...fixture.seenModels]
+  const regenLast = await exchange(`/api/session/${lastId}`, "PATCH", { title: "" })
+  const afterLast = await api(`/api/session/${lastId}`)
+  records.push({
+    name: "title regen falls back to last model",
+    status: regenLast.status,
+    body: {
+      clearedStatus: cleared.status,
+      after: titleOf(afterLast),
+      titleModels: fixture.seenModels.slice(seenBefore.length),
+    },
+  })
   return records
 }
 
@@ -4979,16 +5710,17 @@ async function recordSessionCompact(
     body: { id: firstBody.id, type: firstBody.type, delivery: firstBody.delivery, payload: firstBody.payload },
   })
 
+  // The wake consumes the control immediately on both servers now
+  // (manual compaction run), so a same-id retry reconciles against the
+  // delivered message and conflicts — verified identical on TS and Rust.
   const again = await exchange(`/api/session/${id}/compact`, "POST", { id: "msg_compact_fixed" })
-  assert.equal(again.status, 200, `compact retry: ${JSON.stringify(again)}`)
-  const againBody = again.body?.data as { id: string }
-  assert.equal(againBody.id, "msg_compact_fixed")
-  records.push({ name: "compact retry same id", status: again.status, body: { id: againBody.id } })
+  assert.equal(again.status, 409, `compact retry: ${JSON.stringify(again)}`)
+  records.push({ name: "compact retry same id", status: again.status, body: again.body })
 
   const other = await exchange(`/api/session/${id}/compact`, "POST", { id: "msg_compact_other" })
   assert.equal(other.status, 200, `compact second id: ${JSON.stringify(other)}`)
   const otherBody = other.body?.data as { id: string }
-  assert.equal(otherBody.id, "msg_compact_fixed", "pending compaction must win over a new id")
+  assert.equal(otherBody.id, "msg_compact_other", "consumed compaction frees a new id")
   records.push({ name: "compact pending wins", status: other.status, body: { id: otherBody.id } })
 
   const badId = await exchange(`/api/session/${id}/compact`, "POST", { id: "ses_compact_fixture" })
@@ -6666,16 +7398,137 @@ async function recordGenerateMedia(
   return records
 }
 
-async function recordIntegrationGroup(origin: string, _root: string, password: string) {
+async function recordIntegrationGroup(
+  origin: string,
+  root: string,
+  password: string,
+  fixture: ReturnType<typeof gatedModel>,
+) {
   const records: { name: string; status?: number; challenge?: string; body: unknown }[] = []
   const exchange = sessionExchange(origin, password)
+  // Plugin fixture must exist before the first location read so activation
+  // (which happens at location boot) captures its integration methods.
+  {
+    const pluginDir = path.join(root, ".opencode", "plugin", "command-plugin")
+    await mkdir(pluginDir, { recursive: true })
+    const authScript = path.join(root, "auth.sh")
+    const slowScript = path.join(root, "slow.sh")
+    const slowMarker = path.join(root, "slow-marker.txt")
+    await writeFile(authScript, "#!/bin/sh\nprintf 'cmd-fixture-credential'\n", { mode: 0o755 })
+    await writeFile(
+      slowScript,
+      `#!/bin/sh\nprintf 'started\\n' > '${slowMarker}'\nsleep 30\nprintf 'finished\\n' >> '${slowMarker}'\nprintf 'slow-credential'\n`,
+      { mode: 0o755 },
+    )
+    await writeFile(
+      path.join(pluginDir, "server.js"),
+      [
+        "export default {",
+        "  id: \"fixture.command-integration\",",
+        "  async setup(ctx) {",
+        "    await ctx.integration.transform((editor) => {",
+        "      editor.update(\"fixture-cmd\", (integration) => { integration.name = \"Fixture CMD\" })",
+        "      editor.method.update({ integrationID: \"fixture-cmd\", method: { id: \"auth\", type: \"command\", label: \"Fixture auth\", command: [" + JSON.stringify(authScript) + "] } })",
+        "      editor.method.update({ integrationID: \"fixture-cmd\", method: { id: \"slow\", type: \"command\", label: \"Fixture slow\", command: [" + JSON.stringify(slowScript) + "] } })",
+        "      editor.method.update({",
+        "        integrationID: \"fixture-oauth\",",
+        "        method: { id: \"codeflow\", type: \"oauth\", label: \"Fixture code\" },",
+        "        authorize: async (answer) => ({",
+        "          mode: \"code\",",
+        "          url: \"https://example.invalid/oauth?state=fixture\",",
+        "          instructions: \"Paste the code\",",
+        "          callback: async (code) => ({ type: \"oauth\", methodID: \"codeflow\", access: \"access-\" + code, refresh: \"refresh-\" + code, expires: 1893456000000, metadata: { server: \"https://example.invalid\" } }),",
+        "        }),",
+        "        label: (credential) => \"derived:\" + credential.access,",
+        "      })",
+        "      editor.method.update({",
+        "        integrationID: \"fixture-oauth\",",
+        "        method: { id: \"autoflow\", type: \"oauth\", label: \"Fixture auto\" },",
+        "        authorize: async (answer) => ({",
+        "          mode: \"auto\",",
+        "          url: \"https://example.invalid/device\",",
+        "          instructions: \"Approve on your device\",",
+        "          callback: Promise.resolve({ type: \"oauth\", methodID: \"autoflow\", access: \"auto-access\", refresh: \"auto-refresh\", expires: 1893456000000 }),",
+        "        }),",
+        "      })",
+        "      editor.method.update({",
+        "        integrationID: \"fixture-oauth\",",
+        "        method: { id: \"pasteflow\", type: \"oauth\", label: \"Fixture paste\" },",
+        "        authorize: async (answer) => {",
+        "          let release",
+        "          const gate = new Promise((resolve) => { release = resolve })",
+        "          const doSubmit = async (code) => { await ctx.storage.set(\"paste-code\", code); release(code) }",
+        "          return {",
+        "            mode: \"auto\",",
+        "            url: \"https://example.invalid/paste\",",
+        "            instructions: \"Paste the redirect code\",",
+        "            callback: gate.then((code) => ({ type: \"oauth\", methodID: \"pasteflow\", access: \"paste-\" + code, refresh: \"paste-refresh\", expires: 1893456000000 })),",
+        "            submit: async (code) => { await doSubmit(code) },",
+        "          }",
+        "        },",
+        "        refresh: async (credential) => { await ctx.storage.set(\"refreshed-from\", credential.access); return { ...credential, access: \"refreshed-access\", refresh: \"refreshed-refresh\", expires: Date.now() + 3600000 } },",
+        "        revoke: async (credential) => { await ctx.storage.set(\"revoked-access\", credential.access) },",
+        "      })",
+        "      editor.method.update({",
+        "        integrationID: \"fixture-oauth\",",
+        "        method: { id: \"expiring\", type: \"oauth\", label: \"Fixture expiring\" },",
+        "        authorize: async (answer) => ({",
+        "          mode: \"code\",",
+        "          url: \"https://example.invalid/expiring\",",
+        "          instructions: \"Paste the expiring code\",",
+        "          callback: async (code) => ({ type: \"oauth\", methodID: \"expiring\", access: \"stale-access\", refresh: \"stale-refresh\", expires: 1000 }),",
+        "        }),",
+        "        refresh: async (credential) => { await ctx.storage.set(\"refreshed-from\", credential.access); return { ...credential, access: \"refreshed-access\", refresh: \"refreshed-refresh\", expires: Date.now() + 3600000 } },",
+        "        revoke: async (credential) => { await ctx.storage.set(\"revoked-access\", credential.access) },",
+        "      })",
+        "    })",
+        "    await ctx.command.transform((editor) => {",
+        "      editor.add({",
+        "        name: \"oauth-marks-run\",",
+        "        description: \"Report plugin oauth side-effect marks\",",
+        "        execute: async (input) => {",
+        "          const marks = []",
+        "          for (const key of [\"paste-code\", \"refreshed-from\", \"revoked-access\"]) marks.push(key + \"=\" + String(await ctx.storage.get(key)))",
+        "          await ctx.session.synthetic({ sessionID: input.sessionID, text: \"oauth-marks:\" + marks.join(\";\"), delivery: \"steer\" })",
+        "        },",
+        "      })",
+        "      editor.add({",
+        "        name: \"oauth-resolve-run\",",
+        "        description: \"Resolve the active fixture-oauth connection\",",
+        "        execute: async (input) => {",
+        "          const active = await ctx.integration.connection.active(\"fixture-oauth\")",
+        "          const resolved = active ? await ctx.integration.connection.resolve(active) : undefined",
+        "          const listed = await ctx.integration.list()",
+        "          const listHas = (listed.data ?? []).some((i) => i.id === \"fixture-oauth\")",
+        "          const got = await ctx.integration.get({ integrationID: \"fixture-oauth\" }).then((v) => v, () => null)",
+        "          const connCount = got ? ((got.data ?? got).connections ?? []).length : -1",
+        "          await ctx.session.synthetic({ sessionID: input.sessionID, text: \"oauth-resolved:\" + String(resolved && resolved.access) + \":active=\" + String(active && active.id) + \":listHas=\" + String(listHas) + \":conn=\" + String(connCount), delivery: \"steer\" })",
+        "        },",
+        "      })",
+        "    })",
+        "  },",
+        "}",
+        "",
+      ].join("\n"),
+    )
+  }
   const summarize = (list: { id: string; name: string; methods: { type: string }[]; connections: unknown[] }[]) =>
     list.map((item) => ({ id: item.id, name: item.name, methods: item.methods.map((m) => m.type), connections: item.connections.length }))
 
-  const listed = await exchange("/api/integration")
+  // TS registers the builtin catalog async at location boot; settle like the
+  // catalog probes (poll rows rename to the settled name). The summary sorts
+  // by id: TS orders by `localeCompare` name (ICU), which Rust approximates.
+  // Settlement waits for the config-layer entry too: TS applies the config
+  // provider plugin after the models.dev base lands.
+  let listed = await exchange("/api/integration")
   assert.equal(listed.status, 200, `list: ${JSON.stringify(listed)}`)
-  const integrations = listed.body?.data as { id: string; name: string; methods: { type: string }[]; connections: unknown[] }[]
-  records.push({ name: "integration list", status: listed.status, body: summarize(integrations) })
+  let integrations = listed.body?.data as { id: string; name: string; methods: { type: string }[]; connections: unknown[] }[]
+  for (let attempt = 0; attempt < 60 && !integrations.some((item) => item.id === "session-fixture"); attempt++) {
+    await Bun.sleep(500)
+    listed = await exchange("/api/integration")
+    integrations = listed.body?.data as typeof integrations
+  }
+  records.push({ name: "integration list", status: listed.status, body: summarize(integrations).toSorted((a, b) => a.id.localeCompare(b.id)) })
 
   const first = integrations[0]
   if (first) {
@@ -6684,6 +7537,10 @@ async function recordIntegrationGroup(origin: string, _root: string, password: s
     const one = got.body?.data as { id: string; name: string; methods: { type: string }[]; connections: unknown[] }
     records.push({ name: "integration get first", status: got.status, body: summarize([one])[0] })
   }
+
+  const opencode = await exchange("/api/integration/opencode")
+  records.push({ name: "integration get opencode", status: opencode.status, body: opencode.body })
+
 
   const missing = await exchange("/api/integration/nope-integration")
   records.push({ name: "integration get missing", status: missing.status, body: missing.body })
@@ -6703,6 +7560,246 @@ async function recordIntegrationGroup(origin: string, _root: string, password: s
 
   const oauthStatusMissing = await exchange("/api/integration/nope-integration/connect/oauth/con_missing")
   records.push({ name: "integration oauth status missing", status: oauthStatusMissing.status, body: oauthStatusMissing.body })
+
+  // connect/key: create, project as connection, default labels, form errors.
+  const summarizeOne = (body: { data?: { connections?: { type: string; label?: string; method?: string }[] } }) =>
+    (body.data?.connections ?? []).map((c) => ({ type: c.type, label: c.label ?? null, method: c.method ?? null }))
+  const created = await exchange("/api/integration/anthropic/connect/key", "POST", { key: "fixture-anthropic-key-1" })
+  records.push({ name: "integration connect key anthropic", status: created.status, body: created.body })
+  const afterCreate = await exchange("/api/integration/anthropic")
+  records.push({ name: "integration anthropic after connect", status: afterCreate.status, body: summarizeOne(afterCreate.body) })
+  const created2 = await exchange("/api/integration/anthropic/connect/key", "POST", { key: "fixture-anthropic-key-2" })
+  records.push({ name: "integration connect key anthropic second", status: created2.status, body: created2.body })
+  const afterSecond = await exchange("/api/integration/anthropic")
+  records.push({ name: "integration anthropic after second connect", status: afterSecond.status, body: summarizeOne(afterSecond.body) })
+  const badAnswer = await exchange("/api/integration/snowflake-cortex/connect/key", "POST", {
+    key: "fixture-token",
+    answer: { bogus: "x" },
+  })
+  records.push({ name: "integration connect key unknown field", status: badAnswer.status, body: badAnswer.body })
+  const missingRequired = await exchange("/api/integration/snowflake-cortex/connect/key", "POST", {
+    key: "fixture-token",
+    answer: {},
+  })
+  records.push({ name: "integration connect key missing required", status: missingRequired.status, body: missingRequired.body })
+  const noKeyMethod = await exchange("/api/integration/claude-agent/connect/key", "POST", { key: "fixture-key" })
+  records.push({
+    name: "integration connect key no method",
+    status: noKeyMethod.status,
+    body: { _tag: (noKeyMethod.body as { _tag?: string })?._tag ?? null, message: (noKeyMethod.body as { message?: string })?._tag ?? (noKeyMethod.body as { message?: string })?.message ?? null },
+  })
+  // OAuth/command attempt lifecycle. The device grant carries a random
+  // user_code, so only its stable shape is compared.
+  const oc = await exchange("/api/integration/opencode/connect/oauth", "POST", { methodID: "device" })
+  const ocData = oc.body?.data as { attemptID?: string; url?: string; instructions?: string; mode?: string; time?: { created?: number; expires?: number } } | undefined
+  records.push({
+    name: "integration oauth connect opencode device",
+    status: oc.status,
+    body: {
+      hasAttempt: typeof ocData?.attemptID === "string" && ocData.attemptID.startsWith("con_"),
+      urlPrefix: typeof ocData?.url === "string" && ocData.url.startsWith("https://opencode.ai/console/device?user_code="),
+      instructionsPrefix: typeof ocData?.instructions === "string" && ocData.instructions.startsWith("Enter code: "),
+      mode: ocData?.mode ?? null,
+      lifetimeMs: ocData?.time ? (ocData.time.expires ?? 0) - (ocData.time.created ?? 0) : null,
+    },
+  })
+  const ocAttempt = ocData?.attemptID
+  if (ocAttempt) {
+    const st = await exchange(`/api/integration/opencode/connect/oauth/${ocAttempt}`)
+    records.push({ name: "integration oauth status pending", status: st.status, body: { shape: st.body?.data?.status ?? null, message: st.body?.data?.message ?? null } })
+    const done = await exchange(`/api/integration/opencode/connect/oauth/${ocAttempt}/complete`, "POST", {})
+    records.push({ name: "integration oauth complete auto completing", status: done.status, body: { _tag: (done.body as { _tag?: string })?._tag ?? null } })
+    const cancelled = await exchange(`/api/integration/opencode/connect/oauth/${ocAttempt}`, "DELETE")
+    records.push({ name: "integration oauth cancel pending", status: cancelled.status, body: cancelled.body })
+    const afterCancel = await exchange(`/api/integration/opencode/connect/oauth/${ocAttempt}`)
+    records.push({ name: "integration oauth status after cancel", status: afterCancel.status, body: { _tag: (afterCancel.body as { _tag?: string })?._tag ?? null } })
+  }
+  const badMethod = await exchange("/api/integration/anthropic/connect/oauth", "POST", { methodID: "device" })
+  records.push({ name: "integration oauth connect no method", status: badMethod.status, body: { _tag: (badMethod.body as { _tag?: string })?._tag ?? null } })
+  const cmdMissing = await exchange("/api/integration/anthropic/connect/command", "POST", { methodID: "nope" })
+  records.push({ name: "integration command connect no method", status: cmdMissing.status, body: cmdMissing.body })
+  const ocStatus = await exchange("/api/integration/opencode/connect/oauth/con_missing")
+  records.push({ name: "integration oauth status missing", status: ocStatus.status, body: ocStatus.body })
+  const ocComplete = await exchange("/api/integration/opencode/connect/oauth/con_missing/complete", "POST", {})
+  records.push({ name: "integration oauth complete missing", status: ocComplete.status, body: ocComplete.body })
+  const ocCancel = await exchange("/api/integration/opencode/connect/oauth/con_missing", "DELETE")
+  records.push({ name: "integration oauth cancel missing", status: ocCancel.status, body: ocCancel.body })
+  const cmdStatus = await exchange("/api/integration/anthropic/connect/command/con_missing")
+  records.push({ name: "integration command status missing", status: cmdStatus.status, body: cmdStatus.body })
+  const cmdCancel = await exchange("/api/integration/anthropic/connect/command/con_missing", "DELETE")
+  records.push({ name: "integration command cancel missing", status: cmdCancel.status, body: cmdCancel.body })
+  const snowflakeOk = await exchange("/api/integration/snowflake-cortex/connect/key", "POST", {
+    key: "fixture-token",
+    label: "Snowflake main",
+    answer: { account: "myorg-myaccount" },
+  })
+  records.push({ name: "integration connect key snowflake ok", status: snowflakeOk.status, body: snowflakeOk.body })
+  const afterSnowflake = await exchange("/api/integration/snowflake-cortex")
+  records.push({ name: "integration snowflake after connect", status: afterSnowflake.status, body: summarizeOne(afterSnowflake.body) })
+
+  // Plugin-registered command methods were written before the first read
+  // (below in the recorder preamble); here they are exercised end-to-end.
+  {
+    const slowMarker = path.join(root, "slow-marker.txt")
+    const listedWithPlugin = await exchange("/api/integration")
+    const mine = ((listedWithPlugin.body?.data ?? []) as { id: string }[]).filter((i) => i.id === "fixture-cmd")
+    records.push({ name: "integration plugin command listed", status: listedWithPlugin.status, body: mine })
+    const cmd = await exchange("/api/integration/fixture-cmd/connect/command", "POST", { methodID: "auth" })
+    const cmdAttempt = (cmd.body?.data as { attemptID?: string })?.attemptID
+    records.push({ name: "integration plugin command connect", status: cmd.status, body: { hasAttempt: typeof cmdAttempt === "string" } })
+    if (cmdAttempt) {
+      let cmdStatus: { status?: number; body?: { data?: { status?: string } } } | undefined
+      for (let attempt = 0; attempt < 40; attempt++) {
+        cmdStatus = await exchange(`/api/integration/fixture-cmd/connect/command/${cmdAttempt}`)
+        if (cmdStatus.body?.data?.status !== "pending") break
+        await Bun.sleep(250)
+      }
+      records.push({ name: "integration plugin command settled", status: cmdStatus?.status ?? 0, body: { shape: cmdStatus?.body?.data?.status ?? null } })
+      const got = await exchange("/api/integration/fixture-cmd")
+      records.push({ name: "integration plugin command connection", status: got.status, body: summarizeOne(got.body) })
+    }
+    const slow = await exchange("/api/integration/fixture-cmd/connect/command", "POST", { methodID: "slow" })
+    const slowAttempt = (slow.body?.data as { attemptID?: string })?.attemptID
+    records.push({ name: "integration plugin command slow connect", status: slow.status, body: { hasAttempt: typeof slowAttempt === "string" } })
+    if (slowAttempt) {
+      for (let attempt = 0; attempt < 40; attempt++) {
+        try {
+          if ((await Bun.file(slowMarker).text()).includes("started")) break
+        } catch {}
+        await Bun.sleep(250)
+      }
+      const cancelledSlow = await exchange(`/api/integration/fixture-cmd/connect/command/${slowAttempt}`, "DELETE")
+      records.push({ name: "integration plugin command slow cancel", status: cancelledSlow.status, body: cancelledSlow.body })
+      await Bun.sleep(1500)
+      let marker = ""
+      try {
+        marker = await Bun.file(slowMarker).text()
+      } catch {}
+      records.push({
+        name: "integration plugin command slow killed",
+        status: 200,
+        body: { started: marker.includes("started"), finished: marker.includes("finished") },
+      })
+      const slowStatus = await exchange(`/api/integration/fixture-cmd/connect/command/${slowAttempt}`)
+      records.push({ name: "integration plugin command slow status after cancel", status: slowStatus.status, body: { _tag: (slowStatus.body as { _tag?: string })?._tag ?? null } })
+    }
+
+    // Plugin oauth authorize (code mode): connect -> complete(code) -> credential.
+    const codeConnect = await exchange("/api/integration/fixture-oauth/connect/oauth", "POST", { methodID: "codeflow" })
+    const codeData = codeConnect.body?.data as { attemptID?: string; mode?: string; url?: string } | undefined
+    records.push({
+      name: "integration plugin oauth code connect",
+      status: codeConnect.status,
+      body: { hasAttempt: typeof codeData?.attemptID === "string", mode: codeData?.mode ?? null, url: codeData?.url ?? null },
+    })
+    if (codeData?.attemptID) {
+      const noCode = await exchange(`/api/integration/fixture-oauth/connect/oauth/${codeData.attemptID}/complete`, "POST", {})
+      records.push({ name: "integration plugin oauth code required", status: noCode.status, body: noCode.body })
+      const done = await exchange(`/api/integration/fixture-oauth/connect/oauth/${codeData.attemptID}/complete`, "POST", { code: "abc123" })
+      records.push({ name: "integration plugin oauth code complete", status: done.status, body: done.body })
+      const st = await exchange(`/api/integration/fixture-oauth/connect/oauth/${codeData.attemptID}`)
+      records.push({ name: "integration plugin oauth code status", status: st.status, body: { shape: st.body?.data?.status ?? null } })
+      const gotCode = await exchange("/api/integration/fixture-oauth")
+      records.push({ name: "integration plugin oauth code connection", status: gotCode.status, body: summarizeOne(gotCode.body) })
+    }
+
+    // Plugin oauth authorize (auto mode): callback settles in background.
+    const autoConnect = await exchange("/api/integration/fixture-oauth/connect/oauth", "POST", { methodID: "autoflow" })
+    const autoData = autoConnect.body?.data as { attemptID?: string; mode?: string } | undefined
+    records.push({
+      name: "integration plugin oauth auto connect",
+      status: autoConnect.status,
+      body: { hasAttempt: typeof autoData?.attemptID === "string", mode: autoData?.mode ?? null },
+    })
+    if (autoData?.attemptID) {
+      let autoStatus: { status?: number; body?: { data?: { status?: string } } } | undefined
+      for (let attempt = 0; attempt < 40; attempt++) {
+        autoStatus = await exchange(`/api/integration/fixture-oauth/connect/oauth/${autoData.attemptID}`)
+        if (autoStatus.body?.data?.status !== "pending") break
+        await Bun.sleep(250)
+      }
+      records.push({ name: "integration plugin oauth auto settled", status: autoStatus?.status ?? 0, body: { shape: autoStatus?.body?.data?.status ?? null } })
+      const gotAuto = await exchange("/api/integration/fixture-oauth")
+      records.push({ name: "integration plugin oauth auto connection", status: gotAuto.status, body: summarizeOne(gotAuto.body) })
+    }
+
+    // Plugin oauth auto with submit (paste): complete forwards the code to
+    // submit; the callback then settles in the background.
+    const pasteConnect = await exchange("/api/integration/fixture-oauth/connect/oauth", "POST", { methodID: "pasteflow" })
+    const pasteData = pasteConnect.body?.data as { attemptID?: string; mode?: string; paste?: boolean } | undefined
+    records.push({
+      name: "integration plugin oauth paste connect",
+      status: pasteConnect.status,
+      body: { hasAttempt: typeof pasteData?.attemptID === "string", mode: pasteData?.mode ?? null, paste: pasteData?.paste ?? null },
+    })
+    if (pasteData?.attemptID) {
+      const pasted = await exchange(`/api/integration/fixture-oauth/connect/oauth/${pasteData.attemptID}/complete`, "POST", { code: "pastecode1" })
+      records.push({ name: "integration plugin oauth paste complete", status: pasted.status, body: pasted.body })
+      let pasteStatus: { status?: number; body?: { data?: { status?: string } } } | undefined
+      for (let attempt = 0; attempt < 40; attempt++) {
+        pasteStatus = await exchange(`/api/integration/fixture-oauth/connect/oauth/${pasteData.attemptID}`)
+        if (pasteStatus.body?.data?.status !== "pending") break
+        await Bun.sleep(250)
+      }
+      records.push({ name: "integration plugin oauth paste settled", status: pasteStatus?.status ?? 0, body: { shape: pasteStatus?.body?.data?.status ?? null, message: (pasteStatus?.body?.data as { message?: string })?.message ?? null } })
+    }
+
+    // Expiring credential: code connect creates an already-stale oauth
+    // credential; resolve (via plugin command) refreshes it; deleting it
+    // revokes through the implementation.
+    const expConnect = await exchange("/api/integration/fixture-oauth/connect/oauth", "POST", { methodID: "expiring" })
+    const expData = expConnect.body?.data as { attemptID?: string; mode?: string } | undefined
+    records.push({
+      name: "integration plugin oauth expiring connect",
+      status: expConnect.status,
+      body: { hasAttempt: typeof expData?.attemptID === "string", mode: expData?.mode ?? null },
+    })
+    if (expData?.attemptID) {
+      const expDone = await exchange(`/api/integration/fixture-oauth/connect/oauth/${expData.attemptID}/complete`, "POST", { code: "whatever" })
+      records.push({ name: "integration plugin oauth expiring complete", status: expDone.status, body: expDone.body })
+    }
+
+    // Run plugin commands in a session to exercise connection.resolve and
+    // read the oauth side-effect marks from storage.
+    const api = async (route: string, method = "GET", body?: unknown) => {
+      const reply = await exchange(route, method, body)
+      assert.ok(reply.status >= 200 && reply.status < 300, `${method} ${route}: ${JSON.stringify(reply)}`)
+      return reply.body?.data
+    }
+    const marksId = "ses_plugin_oauth_marks"
+    await api("/api/session", "POST", { id: marksId, agent: "build", location: { directory: root }, model: fixture.model })
+    await api(`/api/session/${marksId}/prompt`, "POST", { id: "msg_oauth_marks_warm", text: "Warm the model." })
+    fixture.release()
+    await api(`/api/experimental/session/${marksId}/wait`, "POST")
+    const runMarks = async (name: string) => {
+      await exchange(`/api/session/${marksId}/command`, "POST", { name, text: "go" })
+      await api(`/api/experimental/session/${marksId}/wait`, "POST")
+      const messages = (await api(`/api/session/${marksId}/message`)) as unknown[]
+      return JSON.stringify(messages)
+    }
+    const resolvedFlat = await runMarks("oauth-resolve-run")
+    records.push({
+      name: "integration plugin oauth resolve refreshed",
+      status: 200,
+      body: { sawRefreshed: resolvedFlat.includes("oauth-resolved:refreshed-access"), activeId: resolvedFlat.includes(':active=cred_'), listHas: resolvedFlat.match(/listHas=([^"]*)/)?.[1] ?? null },
+    })
+
+    // Delete the refreshed expiring credential: revoke fires in-session.
+    const creds = (await exchange("/api/credential")) as { body?: { data?: { id: string; integrationID: string; value?: { access?: string } }[] } }
+    const stale = (creds.body?.data ?? []).find((c) => c.integrationID === "fixture-oauth" && c.value?.access === "refreshed-access")
+    records.push({
+      name: "integration plugin oauth revoke target",
+      status: 200,
+      body: { found: typeof stale?.id === "string" },
+    })
+    if (stale?.id) {
+      const removed = await exchange(`/api/credential/${stale.id}`, "DELETE")
+      records.push({ name: "integration plugin oauth revoke delete", status: removed.status, body: removed.body })
+    }
+    const marksFlat = await runMarks("oauth-marks-run")
+    const marksMatch = marksFlat.match(/oauth-marks:([^"]*)/)
+    records.push({ name: "integration plugin oauth marks", status: 200, body: { marks: marksMatch?.[1] ?? null } })
+  }
 
   const wellknown = await exchange("/api/experimental/integration/wellknown", "POST", { url: "https://example.invalid/.well-known/opencode" })
   records.push({
@@ -7217,6 +8314,808 @@ async function recordPluginNpm(
   return records
 }
 
+async function recordPluginGenerate(
+  origin: string,
+  root: string,
+  password: string,
+  fixture: ReturnType<typeof pluginCommandModel>,
+) {
+  const records: { name: string; status?: number; body: unknown }[] = []
+  const exchange = sessionExchange(origin, password)
+  const pluginDir = path.join(root, ".opencode", "plugin", "generate-plugin")
+  await mkdir(pluginDir, { recursive: true })
+  await writeFile(
+    path.join(pluginDir, "server.js"),
+    [
+      "export default {",
+      "  id: \"fixture.generates\",",
+      "  async setup(ctx) {",
+      "    await ctx.command.transform((editor) => {",
+      "      editor.add({",
+      "        name: \"gen-run\",",
+      "        description: \"Run stateless generation via the plugin host\",",
+      "        execute: async (input) => {",
+      "          const sessionID = input.sessionID",
+      "          const model = { providerID: \"session-fixture\", id: \"fixture-model\" }",
+      "          const text = await ctx.experimental.generate.text({ model, prompt: \"Say hello\" })",
+      "          const image = await ctx.experimental.generate.image({ model, prompt: \"Draw a cat\" }).catch((e) => String(e && e.message || e))",
+      "          const transcription = await ctx.experimental.generate.transcription({ model, audio: { data: \"\", mime: \"audio/wav\" } }).catch((e) => String(e && e.message || e))",
+      "          const decisions = await ctx.experimental.generate.decisions({ model, input: [{ type: \"text\", text: \"The sky is blue.\" }], questions: [{ type: \"predicate\", name: \"sky\", instructions: \"Is the sky blue?\" }] }).catch((e) => String(e && e.message || e))",
+      "          await ctx.storage.set(\"gen-flow\", \"text:\" + String(text && text.text) + \" image:\" + String(image && image.images ? image.images.length : image) + \" tr:\" + String(transcription && transcription.text ? transcription.text : transcription) + \" dec:\" + String(decisions && decisions.answers ? decisions.answers.length : decisions))",
+      "          const seen = await ctx.storage.get(\"gen-flow\")",
+      "          await ctx.session.synthetic({ sessionID, text: \"gen-seen:\" + String(seen), delivery: \"steer\" })",
+      "        },",
+      "      })",
+      "    })",
+      "  },",,
+      "}",
+      "",
+    ].join("\n"),
+  )
+  const api = async (route: string, method = "GET", body?: unknown) => {
+    const reply = await exchange(route, method, body)
+    assert.ok(reply.status >= 200 && reply.status < 300, `${method} ${route}: ${JSON.stringify(reply)}`)
+    return reply.body?.data
+  }
+  const id = "ses_plugin_generate"
+  await api("/api/session", "POST", { id, agent: "build", location: { directory: root }, model: fixture.model })
+  // Warm the shared HTTP client on the main runtime first: the deep
+  // stateless generation below used to stall on the pooled connection.
+  await api(`/api/session/${id}/prompt`, "POST", { id: "msg_gen_warm", text: "Warm the model." })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const ran = await exchange(`/api/session/${id}/command`, "POST", { name: "gen-run", text: "go" })
+  records.push({ name: "plugin generate invoked", status: ran.status, body: ran.body })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const messages = (await api(`/api/session/${id}/message`)) as { messages?: { type: string; content?: { type: string; text?: string }[] }[] } | unknown[]
+  const flat = JSON.stringify(messages)
+  records.push({
+    name: "plugin generate outcome",
+    status: 200,
+    body: {
+      flowRecorded: flat.includes("gen-seen:text:"),
+    },
+  })
+  return records
+}
+
+async function recordPluginTerminal(
+  origin: string,
+  root: string,
+  password: string,
+  fixture: ReturnType<typeof pluginCommandModel>,
+) {
+  const records: { name: string; status?: number; body: unknown }[] = []
+  const exchange = sessionExchange(origin, password)
+  const pluginDir = path.join(root, ".opencode", "plugin", "terminal-plugin")
+  await mkdir(pluginDir, { recursive: true })
+  await writeFile(
+    path.join(pluginDir, "server.js"),
+    [
+      "export default {",
+      "  id: \"fixture.terminal\",",
+      "  async setup(ctx) {",
+      "    await ctx.command.transform((editor) => {",
+      "      editor.add({",
+      "        name: \"term-run\",",
+      "        description: \"Read the current terminal via the plugin host\",",
+      "        execute: async (input) => {",
+      "          const sessionID = input.sessionID",
+      "          const read = await ctx.experimental.terminal.read({ sessionID })",
+      "          let invalid = \"\"",
+      "          try { await ctx.experimental.terminal.read({ sessionID, lines: 0 }) } catch (e) { invalid = String(e && e.message || e) }",
+      "          await ctx.storage.set(\"term-flow\", \"read:\" + String(read) + \" invalid:\" + invalid)",
+      "          const seen = await ctx.storage.get(\"term-flow\")",
+      "          await ctx.session.synthetic({ sessionID, text: \"term-seen:\" + String(seen), delivery: \"steer\" })",
+      "        },",
+      "      })",
+      "    })",
+      "  },",,
+      "}",
+      "",
+    ].join("\n"),
+  )
+  const api = async (route: string, method = "GET", body?: unknown) => {
+    const reply = await exchange(route, method, body)
+    assert.ok(reply.status >= 200 && reply.status < 300, `${method} ${route}: ${JSON.stringify(reply)}`)
+    return reply.body?.data
+  }
+  const id = "ses_plugin_terminal"
+  await api("/api/session", "POST", { id, agent: "build", location: { directory: root }, model: fixture.model })
+  await api(`/api/session/${id}/prompt`, "POST", { id: "msg_term_warm", text: "Warm the model." })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const ran = await exchange(`/api/session/${id}/command`, "POST", { name: "term-run", text: "go" })
+  records.push({ name: "plugin terminal invoked", status: ran.status, body: ran.body })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const http = await exchange(`/api/experimental/session/${id}/terminal/read`)
+  const messages = (await api(`/api/session/${id}/message`)) as { messages?: { type: string; content?: { type: string; text?: string }[] }[] } | unknown[]
+  const flat = JSON.stringify(messages)
+  const termInvalid = (flat.match(/invalid:([^"]*)/) ?? [])[1] ?? ""
+  records.push({
+    name: "plugin terminal outcome",
+    status: 200,
+    body: {
+      flowRecorded: flat.includes("term-seen:read:null invalid:") && !flat.includes("term-seen:read:null invalid:\""),
+      httpNull: http.body?.data === null,
+      invalidText: termInvalid,
+    },
+  })
+  return records
+}
+
+async function recordPluginAutomation(
+  origin: string,
+  root: string,
+  password: string,
+  fixture: ReturnType<typeof pluginCommandModel>,
+) {
+  const records: { name: string; status?: number; body: unknown }[] = []
+  const exchange = sessionExchange(origin, password)
+  const pluginDir = path.join(root, ".opencode", "plugin", "automation-plugin")
+  await mkdir(pluginDir, { recursive: true })
+  await writeFile(
+    path.join(pluginDir, "server.js"),
+    [
+      "export default {",
+      "  id: \"fixture.automations\",",
+      "  async setup(ctx) {",
+      "    await ctx.command.transform((editor) => {",
+      "      editor.add({",
+      "        name: \"aut-run\",",
+      "        description: \"Create, list and delete an automation via the plugin host\",",
+      "        execute: async (input) => {",
+      "          const sessionID = input.sessionID",
+      "          let invalid = \"\"",
+      "          try {",
+      "            await ctx.experimental.automation.create({ name: \"\",",
+      "              sessionID,",
+      "              trigger: { type: \"every\", every: \"5 minutes\" },",
+      "              action: { type: \"prompt\", prompt: \"Say hi.\", to: { session: sessionID } },",
+      "            })",
+      "          } catch (e) { invalid = String(e && e.message || e) }",
+      "          const created = await ctx.experimental.automation.create({ name: \"Fixture automation\",",
+      "            sessionID,",
+      "            trigger: { type: \"every\", every: \"5 minutes\" },",
+      "            action: { type: \"prompt\", prompt: \"Say hi.\", to: { session: sessionID } },",
+      "          })",
+      "          const listed = await ctx.experimental.automation.list({ sessionID })",
+      "          const present = Array.isArray(listed) && listed.some((row) => row && row.id === created.id)",
+      "          await ctx.experimental.automation.delete({ automationID: created.id })",
+      "          const after = await ctx.experimental.automation.list({ sessionID })",
+      "          const gone = Array.isArray(after) && !after.some((row) => row && row.id === created.id)",
+      "          await ctx.storage.set(\"aut-flow\", \"created:\" + String(present) + \" gone:\" + String(gone) + \" invalid:\" + invalid)",
+      "          const seen = await ctx.storage.get(\"aut-flow\")",
+      "          await ctx.session.synthetic({ sessionID, text: \"aut-seen:\" + String(seen), delivery: \"steer\" })",
+      "        },",
+      "      })",
+      "    })",
+      "  },",,
+      "}",
+      "",
+    ].join("\n"),
+  )
+  const api = async (route: string, method = "GET", body?: unknown) => {
+    const reply = await exchange(route, method, body)
+    assert.ok(reply.status >= 200 && reply.status < 300, `${method} ${route}: ${JSON.stringify(reply)}`)
+    return reply.body?.data
+  }
+  const id = "ses_plugin_automation"
+  await api("/api/session", "POST", { id, agent: "build", location: { directory: root }, model: fixture.model })
+  await api(`/api/session/${id}/prompt`, "POST", { id: "msg_aut_warm", text: "Warm the model." })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const ran = await exchange(`/api/session/${id}/command`, "POST", { name: "aut-run", text: "go" })
+  records.push({ name: "plugin automation invoked", status: ran.status, body: ran.body })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const listedHttp = (await api(`/api/experimental/automation?sessionID=${id}`)) as { id: string }[]
+  const messages = (await api(`/api/session/${id}/message`)) as { messages?: { type: string; content?: { type: string; text?: string }[] }[] } | unknown[]
+  const flat = JSON.stringify(messages)
+  const autInvalid = (flat.match(/invalid:([^"]*)/) ?? [])[1] ?? ""
+  records.push({
+    name: "plugin automation outcome",
+    status: 200,
+    body: {
+      flowRecorded: flat.includes("aut-seen:created:true gone:true invalid:") && !flat.includes("aut-seen:created:true gone:true invalid:\""),
+      httpEmptyAfter: listedHttp.length === 0,
+      invalidText: autInvalid,
+    },
+  })
+  return records
+}
+
+async function recordPluginCredential(
+  origin: string,
+  root: string,
+  password: string,
+  fixture: ReturnType<typeof pluginCommandModel>,
+) {
+  const records: { name: string; status?: number; body: unknown }[] = []
+  const exchange = sessionExchange(origin, password)
+  const pluginDir = path.join(root, ".opencode", "plugin", "credential-plugin")
+  await mkdir(pluginDir, { recursive: true })
+  await writeFile(
+    path.join(pluginDir, "server.js"),
+    [
+      "export default {",
+      "  id: \"fixture.credentials\",",
+      "  async setup(ctx) {",
+      "    await ctx.command.transform((editor) => {",
+      "      editor.add({",
+      "        name: \"cred-run\",",
+      "        description: \"Activate a stored credential via the plugin host\",",
+      "        execute: async (input) => {",
+      "          await ctx.credential.activate({ credentialID: input.prompt.text })",
+      "          await ctx.credential.activate({ credentialID: \"cred_missing\" })",
+      "          await ctx.storage.set(\"cred-flow\", \"activated\")",
+      "          const seen = await ctx.storage.get(\"cred-flow\")",
+      "          await ctx.session.synthetic({ sessionID: input.sessionID, text: \"cred-seen:\" + String(seen), delivery: \"steer\" })",
+      "        },",
+      "      })",
+      "    })",
+      "  },",,
+      "}",
+      "",
+    ].join("\n"),
+  )
+  const api = async (route: string, method = "GET", body?: unknown) => {
+    const reply = await exchange(route, method, body)
+    assert.ok(reply.status >= 200 && reply.status < 300, `${method} ${route}: ${JSON.stringify(reply)}`)
+    return reply.body?.data
+  }
+  await api("/api/credential", "POST", {
+    id: "cred_fixed",
+    integrationID: "fixture-integration",
+    label: "Primary",
+    value: { type: "key", key: "secret-one" },
+  })
+  const second = (await api("/api/credential", "POST", {
+    integrationID: "fixture-integration",
+    label: "Secondary",
+    value: { type: "key", key: "secret-two" },
+    activate: false,
+  })) as { id: string }
+  assert.ok(second.id, "second credential must carry an id")
+  const id = "ses_plugin_credential"
+  await api("/api/session", "POST", { id, agent: "build", location: { directory: root }, model: fixture.model })
+  await api(`/api/session/${id}/prompt`, "POST", { id: "msg_cred_warm", text: "Warm the model." })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const ran = await exchange(`/api/session/${id}/command`, "POST", { name: "cred-run", text: second.id })
+  records.push({ name: "plugin credential invoked", status: ran.status, body: ran.body })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const listed = (await api("/api/credential")) as { id: string; label: string; active: boolean }[]
+  const active = listed.filter((entry) => entry.active)
+  const messages = (await api(`/api/session/${id}/message`)) as { messages?: { type: string; content?: { type: string; text?: string }[] }[] } | unknown[]
+  const flat = JSON.stringify(messages)
+  records.push({
+    name: "plugin credential outcome",
+    status: 200,
+    body: {
+      flowRecorded: flat.includes("cred-seen:activated"),
+      activeLabels: active.map((entry) => entry.label),
+      secondActive: active.some((entry) => entry.id === second.id),
+    },
+  })
+  return records
+}
+
+async function recordPluginPush(
+  origin: string,
+  root: string,
+  password: string,
+  fixture: ReturnType<typeof pluginCommandModel>,
+) {
+  const records: { name: string; status?: number; body: unknown }[] = []
+  const exchange = sessionExchange(origin, password)
+  const pluginDir = path.join(root, ".opencode", "plugin", "push-plugin")
+  await mkdir(pluginDir, { recursive: true })
+  await writeFile(
+    path.join(pluginDir, "server.js"),
+    [
+      "export default {",
+      "  id: \"fixture.push\",",
+      "  async setup(ctx) {",
+      "    await ctx.experimental.push.hook(\"send\", async (event) => {",
+      "      event.title = \"Mutated Title\"",
+      "      event.skip = true",
+      "    })",
+      "    await ctx.command.transform((editor) => {",
+      "      editor.add({",
+      "        name: \"push-run\",",
+      "        description: \"Send and clear notifications via the plugin host\",",
+      "        execute: async (input) => {",
+      "          const sessionID = input.sessionID",
+      "          await ctx.experimental.push.send({ id: \"fixture-notif\",",
+      "            sessionID, title: \"Original\",",
+      "            body: \"Hello body\"",
+      "          })",
+      "          await ctx.experimental.push.clear([\"fixture-notif\"])",
+      "          await ctx.storage.set(\"push-flow\", \"sent+cleared\")",
+      "          const seen = await ctx.storage.get(\"push-flow\")",
+      "          await ctx.session.synthetic({ sessionID, text: \"push-seen:\" + String(seen), delivery: \"steer\" })",
+      "        },",
+      "      })",
+      "    })",
+      "  },",,
+      "}",
+      "",
+    ].join("\n"),
+  )
+  const api = async (route: string, method = "GET", body?: unknown) => {
+    const reply = await exchange(route, method, body)
+    assert.ok(reply.status >= 200 && reply.status < 300, `${method} ${route}: ${JSON.stringify(reply)}`)
+    return reply.body?.data
+  }
+  const id = "ses_plugin_push"
+  await api("/api/session", "POST", { id, agent: "build", location: { directory: root }, model: fixture.model })
+  await api(`/api/session/${id}/prompt`, "POST", { id: "msg_push_warm", text: "Warm the model." })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const ran = await exchange(`/api/session/${id}/command`, "POST", { name: "push-run", text: "go" })
+  records.push({ name: "plugin push invoked", status: ran.status, body: ran.body })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const messages = (await api(`/api/session/${id}/message`)) as { messages?: { type: string; content?: { type: string; text?: string }[] }[] } | unknown[]
+  const flat = JSON.stringify(messages)
+  records.push({
+    name: "plugin push outcome",
+    status: 200,
+    body: {
+      flowRecorded: flat.includes("push-seen:sent+cleared"),
+    },
+  })
+  return records
+}
+
+async function recordPluginArtifactDomain(
+  origin: string,
+  root: string,
+  password: string,
+  fixture: ReturnType<typeof pluginCommandModel>,
+) {
+  const records: { name: string; status?: number; body: unknown }[] = []
+  const exchange = sessionExchange(origin, password)
+  const pluginDir = path.join(root, ".opencode", "plugin", "artifact-plugin")
+  await mkdir(pluginDir, { recursive: true })
+  await writeFile(
+    path.join(pluginDir, "server.js"),
+    [
+      "export default {",
+      "  id: \"fixture.artifacts\",",
+      "  async setup(ctx) {",
+      "    await ctx.aisdk.hook(\"sdk\", async () => {})",
+      "    await ctx.experimental.artifact.transform((editor) => {",
+      "      editor.add({",
+      "        id: \"fixture-fake\",",
+      "        name: \"Fixture Files\",",
+      "        capabilities: [\"static\", \"server\"],",
+      "        audiences: [\"private\", \"public\"],",
+      "        defaultAudience: \"private\",",
+      "        prompt: \"Fixture prompt.\",",
+      "        destination: async () => \"fixture\",",
+      "        create: async (input) => ({ url: \"https://example.invalid/\" + input.id }),",
+      "        update: async () => ({ url: \"https://example.invalid/updated\" }),",
+      "        delete: async () => {}",
+      "      })",
+      "      editor.default.set(\"fixture-fake\")",
+      "    })",
+      "    await ctx.command.transform((editor) => {",
+      "      editor.add({",
+      "        name: \"artifacts-run\",",
+      "        description: \"Report the artifact provider selection\",",
+      "        execute: async (input) => {",
+      "          const value = await ctx.storage.get(\"default-provider\")",
+      "          await ctx.session.synthetic({ sessionID: input.sessionID, text: \"art-default:\" + String(value), delivery: \"steer\" })",
+      "        },",
+      "      })",
+      "    })",
+      "  },",
+      "}",
+      "",
+    ].join("\n"),
+  )
+  const api = async (route: string, method = "GET", body?: unknown) => {
+    const reply = await exchange(route, method, body)
+    assert.ok(reply.status >= 200 && reply.status < 300, `${method} ${route}: ${JSON.stringify(reply)}`)
+    return reply.body?.data
+  }
+  const id = "ses_plugin_artifacts"
+  await api("/api/session", "POST", { id, agent: "build", location: { directory: root }, model: fixture.model })
+  const providersReply = await exchange(`/api/experimental/artifacts/providers?location%5Bdirectory%5D=${encodeURIComponent(root)}`)
+  const providers = (providersReply.body?.data ?? []) as { id: string; name: string; capabilities: string[]; audiences: string[]; defaultAudience: string; default: boolean }[]
+  await api(`/api/session/${id}/prompt`, "POST", { id: "msg_art_warm", text: "Warm the model." })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const ran = await exchange(`/api/session/${id}/command`, "POST", { name: "artifacts-run", text: "go" })
+  records.push({ name: "plugin artifact invoked", status: ran.status, body: ran.body })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const messages = (await api(`/api/session/${id}/message`)) as { messages?: { type: string; content?: { type: string; text?: string }[] }[] } | unknown[]
+  const flat = JSON.stringify(messages)
+  records.push({
+    name: "plugin artifact outcome",
+    status: 200,
+    body: {
+      commandRan: flat.includes("art-default:"),
+      providersStatus: providersReply.status,
+      providers: providers.map((provider) => provider.id),
+      providersError: providersReply.status >= 200 && providersReply.status < 300 ? null : providersReply.body,
+    },
+  })
+  return records
+}
+
+async function recordPluginAisdkBuild(
+  origin: string,
+  _root: string,
+  password: string,
+  fixture: ReturnType<typeof aisdkBuildModel>,
+  root: string,
+) {
+  const records: { name: string; status?: number; body: unknown }[] = []
+  const exchange = sessionExchange(origin, password)
+  const pluginDir = path.join(root, ".opencode", "plugin", "aisdk-build-plugin")
+  await mkdir(pluginDir, { recursive: true })
+  await writeFile(
+    path.join(pluginDir, "server.js"),
+    [
+      "export default {",
+      "  id: \"fixture.aisdk-build\",",
+      "  async setup(ctx) {",
+      "    await ctx.aisdk.hook(\"sdk\", async (event) => {",
+      "      event.options.baseURL = " + JSON.stringify(fixture.mutatedBaseURL),
+      "      event.options.apiKey = \"mutated-key\"",
+      "    })",
+      "    await ctx.aisdk.hook(\"sdk\", async (event) => {",
+      "      await ctx.storage.set(\"sdk-build-event\", String(event.options.baseURL) + \":\" + String(event.options.apiKey))",
+      "    })",
+      "    await ctx.command.transform((editor) => {",
+      "      editor.add({",
+      "        name: \"aisdk-build-run\",",
+      "        description: \"Report the observed sdk build event\",",
+      "        execute: async (input) => {",
+      "          const seen = await ctx.storage.get(\"sdk-build-event\")",
+      "          await ctx.session.synthetic({ sessionID: input.sessionID, text: \"build-seen:\" + String(seen), delivery: \"steer\" })",
+      "        },",
+      "      })",
+      "    })",
+      "  },",
+      "}",
+      "",
+    ].join("\n"),
+  )
+  const api = async (route: string, method = "GET", body?: unknown) => {
+    const reply = await exchange(route, method, body)
+    assert.ok(reply.status >= 200 && reply.status < 300, `${method} ${route}: ${JSON.stringify(reply)}`)
+    return reply.body?.data
+  }
+  const id = "ses_plugin_aisdk_build"
+  await api("/api/session", "POST", { id, agent: "build", location: { directory: root }, model: fixture.model })
+  await api(`/api/session/${id}/prompt`, "POST", { id: "msg_aisdk_build_first", text: "Warm the aisdk model." })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const ran = await exchange(`/api/session/${id}/command`, "POST", { name: "aisdk-build-run", text: "go" })
+  records.push({ name: "plugin aisdk build invoked", status: ran.status, body: ran.body })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const messages = (await api(`/api/session/${id}/message`)) as { messages?: { type: string; content?: { type: string; text?: string }[] }[] } | unknown[]
+  const flat = JSON.stringify(messages)
+  const buildSeen = (flat.match(/build-seen:([^"]*)/) ?? [])[1] ?? null
+  const snapshot1 = {
+    seen: buildSeen,
+    hits: { base: fixture.hits.base, mutated: fixture.hits.mutated },
+    baseAuth: fixture.hits.baseAuth,
+    mutatedAuth: fixture.hits.mutatedAuth,
+    answerMutated: flat.includes("Mutated mock answer."),
+    answerBase: flat.includes("Base mock answer."),
+  }
+  records.push({ name: "plugin aisdk build outcome", status: 200, body: snapshot1 })
+
+  // Second build under a fresh construction key (different provider/settings)
+  // after the plugin is active: the sdk hook must fire and its options
+  // mutation (baseURL/apiKey) must reach the wire.
+  const id2 = "ses_plugin_aisdk_build_2"
+  const before = { base: fixture.hits.base, mutated: fixture.hits.mutated }
+  await api("/api/session", "POST", { id: id2, agent: "build", location: { directory: root }, model: fixture.model2 })
+  await api(`/api/session/${id2}/prompt`, "POST", { id: "msg_aisdk_build_second", text: "Warm the second aisdk model." })
+  await api(`/api/experimental/session/${id2}/wait`, "POST")
+  const messages2 = (await api(`/api/session/${id2}/message`)) as { messages?: { type: string; content?: { type: string; text?: string }[] }[] } | unknown[]
+  const flat2 = JSON.stringify(messages2)
+  records.push({
+    name: "plugin aisdk build mutated outcome",
+    status: 200,
+    body: {
+      deltaBase: fixture.hits.base - before.base,
+      deltaMutated: fixture.hits.mutated - before.mutated,
+      mutatedAuth: fixture.hits.mutatedAuth,
+      answerMutated: flat2.includes("Mutated mock answer."),
+      answerBase: flat2.includes("Base mock answer."),
+    },
+  })
+
+  // Responses, Messages and Bedrock Converse protocol builds.
+  for (const [name, model, marker] of [
+    ["plugin aisdk responses outcome", { providerID: "aisdk-responses-fixture", id: "fixture-responses-model" }, "Responses mock answer."],
+    ["plugin aisdk messages outcome", { providerID: "aisdk-messages-fixture", id: "fixture-messages-model" }, "Messages mock answer."],
+    ["plugin aisdk bedrock outcome", { providerID: "aisdk-bedrock-fixture", id: "fixture-bedrock-model" }, "Bedrock mock answer."],
+    ["plugin bedrock native outcome", { providerID: "bedrock-native-fixture", id: "fixture-bedrock-model" }, "Bedrock mock answer."],
+    ["plugin aisdk vertex anthropic outcome", { providerID: "aisdk-vertex-anthropic-fixture", id: "fixture-vertex-messages-model" }, "Vertex messages mock answer."],
+    ["plugin aisdk alibaba outcome", { providerID: "aisdk-alibaba-fixture", id: "fixture-alibaba-model" }, "Alibaba mock answer."],
+    ["plugin aisdk venice outcome", { providerID: "aisdk-venice-fixture", id: "fixture-venice-model" }, "Venice mock answer."],
+    ["plugin aisdk merge outcome", { providerID: "aisdk-merge-fixture", id: "fixture-merge-model" }, "Merge gateway mock answer."],
+    ["plugin aisdk aihubmix outcome", { providerID: "aisdk-aihubmix-fixture", id: "fixture-aihubmix-model" }, "AIHubMix mock answer."],
+    ["plugin aisdk qvac outcome", { providerID: "aisdk-qvac-fixture", id: "fixture-qvac-model" }, "QVAC mock answer."],
+    ["plugin aisdk salad outcome", { providerID: "aisdk-salad-fixture", id: "fixture-salad-model" }, "Salad mock answer."],
+  ] as const) {
+    const sid = `ses_${name.replace(/[^a-z0-9]+/g, "_")}`
+    const hitsBefore = fixture.hits.base
+    const pathsBefore = fixture.seenPaths.length
+    await api("/api/session", "POST", { id: sid, agent: "build", location: { directory: root }, model })
+    await api(`/api/session/${sid}/prompt`, "POST", { id: `msg_${sid}`, text: "Warm the protocol model." })
+    await api(`/api/experimental/session/${sid}/wait`, "POST")
+    const protoMessages = (await api(`/api/session/${sid}/message`)) as unknown[]
+    const protoFlat = JSON.stringify(protoMessages)
+    records.push({
+      name,
+      status: 200,
+      body: { hits: fixture.hits.base - hitsBefore, answerOk: protoFlat.includes(marker), paths: fixture.seenPaths.slice(pathsBefore) },
+    })
+  }
+
+  // ElevenLabs transcription (aisdk + native) through generate.transcription.
+  for (const [name, model] of [
+    ["plugin aisdk elevenlabs transcription outcome", { providerID: "aisdk-elevenlabs-fixture", id: "fixture-elevenlabs-model" }],
+    ["plugin elevenlabs native transcription outcome", { providerID: "elevenlabs-native-fixture", id: "fixture-elevenlabs-model" }],
+  ] as const) {
+    const hitsBefore = fixture.hits.base
+    const transcript = await exchange("/api/experimental/generate/transcription", "POST", {
+      model,
+      audio: { data: Buffer.from("fixture-audio").toString("base64"), mime: "audio/wav" },
+    })
+    records.push({
+      name,
+      status: transcript.status,
+      body:
+        transcript.status >= 200 && transcript.status < 300
+          ? { hits: fixture.hits.base - hitsBefore, text: (transcript.body?.data as { text?: string })?.text ?? null }
+          : transcript.body,
+    })
+  }
+
+  // AssemblyAI / Deepgram / OpenAI transcription (native) through generate.transcription.
+  for (const [name, model] of [
+    ["plugin assemblyai transcription outcome", { providerID: "assemblyai-tx-fixture", id: "fixture-tx-model" }],
+    ["plugin deepgram transcription outcome", { providerID: "deepgram-tx-fixture", id: "fixture-tx-model" }],
+    ["plugin openai transcription outcome", { providerID: "openai-tx-fixture", id: "fixture-tx-model" }],
+    ["plugin google transcription outcome", { providerID: "google-tx-fixture", id: "fixture-gemini-transcribe-model" }],
+  ] as const) {
+    const hitsBefore = fixture.hits.base
+    const transcript = await exchange("/api/experimental/generate/transcription", "POST", {
+      model,
+      audio: { data: Buffer.from("fixture-audio").toString("base64"), mime: "audio/wav" },
+    })
+    records.push({
+      name,
+      status: transcript.status,
+      body:
+        transcript.status >= 200 && transcript.status < 300
+          ? { hits: fixture.hits.base - hitsBefore, text: (transcript.body?.data as { text?: string })?.text ?? null }
+          : transcript.body,
+    })
+  }
+
+  // Seedance video (BytePlus + Volcengine) through generate.video.
+  for (const [name, model] of [
+    ["plugin byteplus seedance video outcome", { providerID: "byteplus-seedance-fixture", id: "fixture-seedance-model" }],
+    ["plugin volcengine seedance video outcome", { providerID: "volcengine-seedance-fixture", id: "fixture-seedance-model" }],
+  ] as const) {
+    const hitsBefore = fixture.hits.base
+    const pathsBefore = fixture.seenPaths.length
+    const created = await exchange("/api/experimental/generate/video", "POST", {
+      model,
+      prompt: "A fixture seedance video.",
+    })
+    const jobID = (created.body?.data as { id?: string })?.id ?? null
+    let polled: unknown = created.body
+    if (jobID) {
+      await new Promise((r) => setTimeout(r, 300))
+      polled = (await exchange(`/api/experimental/generate/video/${jobID}`)).body
+    }
+    records.push({
+      name,
+      status: created.status,
+      body: {
+        hits: fixture.hits.base - hitsBefore,
+        startStatus: (created.body?.data as { status?: string })?.status ?? null,
+        poll: polled,
+        paths: fixture.seenPaths.slice(pathsBefore),
+      },
+    })
+  }
+
+  {
+    const listedV = await exchange("/api/model?types=video")
+    const rowsV = ((listedV.body?.data ?? []) as { providerID: string; id: string }[])
+      .filter((m) => m.providerID.includes("seedance"))
+      .map((m) => `${m.providerID}/${m.id}`)
+    records.push({ name: "plugin seedance video listed", status: listedV.status, body: rowsV })
+  }
+
+  {
+    const listedT = await exchange("/api/model?types=transcription")
+    const rowsT = ((listedT.body?.data ?? []) as { providerID: string; id: string }[])
+      .filter((m) => m.providerID.includes("elevenlabs"))
+      .map((m) => `${m.providerID}/${m.id}`)
+    records.push({ name: "plugin elevenlabs transcription listed", status: listedT.status, body: rowsT })
+  }
+
+  {
+    const listed = await exchange("/api/model?types=decision")
+    const rows = ((listed.body?.data ?? []) as { providerID: string; id: string }[])
+      .filter((m) => m.providerID.includes("typesafe"))
+      .map((m) => `${m.providerID}/${m.id}`)
+    records.push({ name: "plugin typesafe decision listed", status: listed.status, body: rows })
+  }
+
+  // Typesafe decisions (aisdk + native) through generate.decisions.
+  for (const [name, model] of [
+    ["plugin aisdk typesafe decisions outcome", { providerID: "aisdk-typesafe-fixture", id: "fixture-typesafe-model" }],
+    ["plugin typesafe native decisions outcome", { providerID: "typesafe-native-fixture", id: "fixture-typesafe-model" }],
+  ] as const) {
+    const hitsBefore = fixture.hits.base
+    const decisions = await exchange("/api/experimental/generate/decisions", "POST", {
+      model,
+      input: [{ type: "text", text: "Evidence." }],
+      questions: [
+        { type: "predicate", name: "q1", instructions: "Is it true?" },
+        {
+          type: "choice",
+          name: "q2",
+          instructions: "Pick one.",
+          choices: [
+            { value: "alpha" },
+            { value: "beta" },
+          ],
+        },
+      ],
+    })
+    const d = decisions.body?.data as { answers?: { type: string; name: string; probability?: number; choice?: string }[] } | undefined
+    records.push({
+      name,
+      status: decisions.status,
+      body:
+        decisions.status >= 200 && decisions.status < 300
+          ? {
+              hits: fixture.hits.base - hitsBefore,
+              answers: (d?.answers ?? []).map((a) => ({ type: a.type, name: a.name, probability: a.probability ?? null, choice: a.choice ?? null })),
+            }
+          : decisions.body,
+    })
+  }
+  return records
+}
+
+async function recordPluginAisdkLanguage(
+  origin: string,
+  root: string,
+  password: string,
+  fixture: ReturnType<typeof pluginCommandModel>,
+) {
+  const records: { name: string; status?: number; body: unknown }[] = []
+  const exchange = sessionExchange(origin, password)
+  const pluginDir = path.join(root, ".opencode", "plugin", "aisdk-language-plugin")
+  await mkdir(pluginDir, { recursive: true })
+  await writeFile(
+    path.join(pluginDir, "server.js"),
+    [
+      "export default {",
+      "  id: \"fixture.aisdk-language\",",
+      "  async setup(ctx) {",
+      "    await ctx.aisdk.hook(\"language\", async (event) => {",
+      "      event.options = { mutated: true }",
+      "      event.language = { marker: \"mutated-language\" }",
+      "    })",
+      "    await ctx.aisdk.hook(\"language\", async (event) => {",
+      "      await ctx.storage.set(\"language-event\", String(event.options && event.options.mutated) + \":\" + String(event.language && event.language.marker))",
+      "    })",
+      "    await ctx.command.transform((editor) => {",
+      "      editor.add({",
+      "        name: \"lang-run\",",
+      "        description: \"Report the observed language hook event\",",
+      "        execute: async (input) => {",
+      "          const seen = await ctx.storage.get(\"language-event\")",
+      "          await ctx.session.synthetic({ sessionID: input.sessionID, text: \"lang-seen:\" + String(seen), delivery: \"steer\" })",
+      "        },",
+      "      })",
+      "    })",
+      "  },",,
+      "}",
+      "",
+    ].join("\n"),
+  )
+  const api = async (route: string, method = "GET", body?: unknown) => {
+    const reply = await exchange(route, method, body)
+    assert.ok(reply.status >= 200 && reply.status < 300, `${method} ${route}: ${JSON.stringify(reply)}`)
+    return reply.body?.data
+  }
+  const id = "ses_plugin_aisdk_language"
+  await api("/api/session", "POST", { id, agent: "build", location: { directory: root }, model: fixture.model })
+  await api(`/api/session/${id}/prompt`, "POST", { id: "msg_aisdk_lang_first", text: "Warm the model." })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const ran = await exchange(`/api/session/${id}/command`, "POST", { name: "lang-run", text: "go" })
+  records.push({ name: "plugin aisdk language invoked", status: ran.status, body: ran.body })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const messages = (await api(`/api/session/${id}/message`)) as { messages?: { type: string; content?: { type: string; text?: string }[] }[] } | unknown[]
+  const flat = JSON.stringify(messages)
+  const langSeen = (flat.match(/lang-seen:([^"]*)/) ?? [])[1] ?? null
+  records.push({
+    name: "plugin aisdk language outcome",
+    status: 200,
+    body: {
+      hookFired: flat.includes("lang-seen:"),
+      seen: langSeen,
+    },
+  })
+  return records
+}
+
+async function recordPluginAisdk(
+  origin: string,
+  root: string,
+  password: string,
+  fixture: ReturnType<typeof pluginCommandModel>,
+) {
+  const records: { name: string; status?: number; body: unknown }[] = []
+  const exchange = sessionExchange(origin, password)
+  const pluginDir = path.join(root, ".opencode", "plugin", "aisdk-plugin")
+  await mkdir(pluginDir, { recursive: true })
+  await writeFile(
+    path.join(pluginDir, "server.js"),
+    [
+      "export default {",
+      "  id: \"fixture.aisdk\",",
+      "  async setup(ctx) {",
+      "    await ctx.aisdk.hook(\"sdk\", async (event) => {",
+      "      event.options = { mutated: true }",
+      "      event.package = \"mutated-package\"",
+      "      event.model = { providerID: \"mutated-provider\", id: \"mutated-model\" }",
+      "      event.sdk = { marker: \"mutated-sdk\" }",
+      "    })",
+      "    await ctx.aisdk.hook(\"sdk\", async (event) => {",
+      "      await ctx.storage.set(\"sdk-event\", String(event.options && event.options.mutated) + \":\" + event.package + \":\" + event.model.providerID + \":\" + String(event.sdk && event.sdk.marker))",
+      "    })",
+      "    await ctx.command.transform((editor) => {",
+      "      editor.add({",
+      "        name: \"sdk-run\",",
+      "        description: \"Report the observed sdk hook event\",",
+      "        execute: async (input) => {",
+      "          const seen = await ctx.storage.get(\"sdk-event\")",
+      "          await ctx.session.synthetic({ sessionID: input.sessionID, text: \"sdk-seen:\" + String(seen), delivery: \"steer\" })",
+      "        },",
+      "      })",
+      "    })",
+      "  },",
+      "}",
+      "",
+    ].join("\n"),
+  )
+  const api = async (route: string, method = "GET", body?: unknown) => {
+    const reply = await exchange(route, method, body)
+    assert.ok(reply.status >= 200 && reply.status < 300, `${method} ${route}: ${JSON.stringify(reply)}`)
+    return reply.body?.data
+  }
+  const id = "ses_plugin_aisdk"
+  await api("/api/session", "POST", { id, agent: "build", location: { directory: root }, model: fixture.model })
+  await api(`/api/session/${id}/prompt`, "POST", { id: "msg_aisdk_first", text: "Warm the model." })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const ran = await exchange(`/api/session/${id}/command`, "POST", { name: "sdk-run", text: "go" })
+  records.push({ name: "plugin aisdk invoked", status: ran.status, body: ran.body })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
+  const messages = (await api(`/api/session/${id}/message`)) as { messages?: { type: string; content?: { type: string; text?: string }[] }[] } | unknown[]
+  const flat = JSON.stringify(messages)
+  const sdkSeen = (flat.match(/sdk-seen:([^"]*)/) ?? [])[1] ?? null
+  records.push({
+    name: "plugin aisdk outcome",
+    status: 200,
+    body: {
+      hookFired: flat.includes("sdk-seen:"),
+      seen: sdkSeen,
+    },
+  })
+  return records
+}
+
 async function recordPluginWorktree(
   origin: string,
   root: string,
@@ -7568,6 +9467,687 @@ async function recordPluginPermission(
     },
   })
   return records
+}
+
+function aisdkBuildModel() {
+  const model = { providerID: "aisdk-fixture", id: "fixture-model" }
+  const permission = { action: "*", resource: "*", effect: "allow" }
+  const sse = (answer: string) => {
+    // Complete OpenAI chunk fields: stricter provider packages
+    // (merge-gateway) Zod-validate them and retry to exhaustion
+    // on the bare shape, while tolerant decoders accept both.
+    const chunks = [
+      { id: "x", object: "chat.completion.chunk", created: 1, model: "fixture-model", choices: [{ index: 0, delta: { role: "assistant", content: answer }, finish_reason: null }] },
+      { id: "x", object: "chat.completion.chunk", created: 1, model: "fixture-model", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+      { id: "x", object: "chat.completion.chunk", created: 1, model: "fixture-model", choices: [], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } },
+    ]
+    return new Response(`${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`, {
+      headers: { "content-type": "text/event-stream" },
+    })
+  }
+  const hits = { base: 0, mutated: 0, baseAuth: "", mutatedAuth: "" }
+  const route = (kind: "base" | "mutated", answer: string) => ({
+    POST: async (request: Request) => {
+      const input = await request.json()
+      seenPaths.push(new URL(request.url).pathname)
+      assert.ok(
+        input.model === model.id ||
+          input.model === "fixture-model-2" ||
+          input.model === "fixture-merge-model" ||
+          input.model === "fixture-aihubmix-model" ||
+          input.model === "fixture-qvac-model" ||
+          input.model === "fixture-salad-model",
+        `unexpected model ${input.model}`,
+      )
+      hits[kind] += 1
+      if (kind === "base") hits.baseAuth = request.headers.get("authorization") ?? ""
+      else hits.mutatedAuth = request.headers.get("authorization") ?? ""
+      return sse(
+        input.model === "fixture-merge-model"
+          ? "Merge gateway mock answer."
+          : input.model === "fixture-aihubmix-model"
+          ? "AIHubMix mock answer."
+          : input.model === "fixture-qvac-model"
+            ? "QVAC mock answer."
+            : input.model === "fixture-salad-model"
+              ? "Salad mock answer."
+              : answer,
+      )
+    },
+  })
+  const responsesRoute = {
+    POST: async (request: Request) => {
+      const input = await request.json()
+      assert.ok(String(input.model).includes("fixture"), `unexpected responses model ${input.model}`)
+      hits.base += 1
+      const events = [
+        { type: "response.created", response: { id: "resp_1", status: "in_progress", model: input.model } },
+        { type: "response.output_item.added", output_index: 0, item: { id: "msg_1", type: "message", role: "assistant", status: "in_progress", content: [] } },
+        { type: "response.content_part.added", item_id: "msg_1", output_index: 0, content_index: 0, part: { type: "output_text", text: "", annotations: [], logprobs: [] } },
+        { type: "response.output_text.delta", item_id: "msg_1", output_index: 0, content_index: 0, delta: "Responses mock answer." },
+        { type: "response.output_text.done", item_id: "msg_1", output_index: 0, content_index: 0, text: "Responses mock answer." },
+        { type: "response.content_part.done", item_id: "msg_1", output_index: 0, content_index: 0, part: { type: "output_text", text: "Responses mock answer.", annotations: [], logprobs: [] } },
+        { type: "response.output_item.done", output_index: 0, item: { id: "msg_1", type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Responses mock answer.", annotations: [], logprobs: [] }] } },
+        { type: "response.completed", response: { id: "resp_1", status: "completed", model: input.model, usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } } },
+      ]
+      const body = events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("") + "data: [DONE]\n\n"
+      return new Response(body, { headers: { "content-type": "text/event-stream" } })
+    },
+  }
+  const messagesRoute = {
+    POST: async (request: Request) => {
+      const input = await request.json()
+      assert.ok(String(input.model).includes("fixture"), `unexpected messages model ${input.model}`)
+      hits.base += 1
+      const events = [
+        { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: input.model, content: [], stop_reason: null, usage: { input_tokens: 10, output_tokens: 0 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Messages mock answer." } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } },
+        { type: "message_stop" },
+      ]
+      const body = events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("")
+      return new Response(body, { headers: { "content-type": "text/event-stream" } })
+    },
+  }
+  // AWS event-stream framing for Bedrock Converse (CRC32/IEEE over frame).
+  const crcTable = (() => {
+    const table = new Int32Array(256)
+    for (let n = 0; n < 256; n++) {
+      let c = n
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+      table[n] = c
+    }
+    return table
+  })()
+  const crc32 = (bytes: Uint8Array) => {
+    let crc = 0xffffffff
+    for (const byte of bytes) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8)
+    return (crc ^ 0xffffffff) >>> 0
+  }
+  const eventFrame = (eventType: string, payload: unknown) => {
+    const body = new TextEncoder().encode(JSON.stringify(payload))
+    const headers: [string, string][] = [
+      [":event-type", eventType],
+      [":content-type", "application/json"],
+      [":message-type", "event"],
+    ]
+    const headerBytes: number[] = []
+    for (const [name, value] of headers) {
+      headerBytes.push(name.length, ...new TextEncoder().encode(name), 7, value.length, ...new TextEncoder().encode(value))
+    }
+    const total = 4 + 4 + headerBytes.length + body.length + 4
+    const frame = new Uint8Array(total)
+    const view = new DataView(frame.buffer)
+    view.setUint32(0, total)
+    view.setUint32(4, headerBytes.length)
+    frame.set(headerBytes, 8)
+    frame.set(body, 8 + headerBytes.length + 4)
+    view.setUint32(8 + headerBytes.length, crc32(frame.subarray(0, 8 + headerBytes.length)) >>> 0)
+    view.setUint32(total - 4, crc32(frame.subarray(0, total - 4)) >>> 0)
+    return frame
+  }
+  const converseRoute = {
+    POST: async (request: Request) => {
+      assert.ok(new URL(request.url).pathname.includes("converse-stream"), `unexpected bedrock path ${request.url}`)
+      hits.base += 1
+      const frames = Buffer.concat([
+        Buffer.from(eventFrame("messageStart", { role: "assistant" })),
+        Buffer.from(eventFrame("contentBlockStart", { contentBlockIndex: 0, start: { toolUse: undefined } })),
+        Buffer.from(eventFrame("contentBlockDelta", { contentBlockIndex: 0, delta: { text: "Bedrock mock answer." } })),
+        Buffer.from(eventFrame("contentBlockStop", { contentBlockIndex: 0 })),
+        Buffer.from(
+          eventFrame("messageStop", {
+            additionalModelResponseFields: undefined,
+            stopReason: "end_turn",
+            additionalModelRequestFields: undefined,
+          }),
+        ),
+        Buffer.from(eventFrame("metadata", { metrics: { latencyMs: 1 }, trace: undefined, usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 } })),
+      ])
+      return new Response(frames, { headers: { "content-type": "application/vnd.amazon.eventstream" } })
+    },
+  }
+  const vertexMessagesRoute = {
+    POST: async (request: Request) => {
+      assert.ok(new URL(request.url).pathname.endsWith(":streamRawPredict"), `unexpected vertex path ${request.url}`)
+      hits.base += 1
+      const model = "fixture-vertex-messages-model"
+      const events = [
+        { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model, content: [], stop_reason: null, usage: { input_tokens: 10, output_tokens: 0 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Vertex messages mock answer." } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } },
+        { type: "message_stop" },
+      ]
+      const body = events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("")
+      return new Response(body, { headers: { "content-type": "text/event-stream" } })
+    },
+  }
+  const alibabaRoute = {
+    POST: async (request: Request) => {
+      const input = await request.json()
+      assert.ok(String(input.model).includes("fixture"), `unexpected alibaba model ${input.model}`)
+      hits.base += 1
+      return sse("Alibaba mock answer.")
+    },
+  }
+  const veniceRoute = {
+    POST: async (request: Request) => {
+      const input = await request.json()
+      assert.ok(String(input.model).includes("fixture"), `unexpected venice model ${input.model}`)
+      hits.base += 1
+      return sse("Venice mock answer.")
+    },
+  }
+  const systemoneRoute = {
+    POST: async (request: Request) => {
+      const input = await request.json()
+      assert.ok(String(input.model).includes("fixture"), `unexpected systemone model ${input.model}`)
+      hits.base += 1
+      return Response.json({
+        model: input.model,
+        answers: {
+          q1: { type: "noul", noul: 0.75 },
+          q2: { type: "choice", choice: "alpha", probabilities: { alpha: 0.8, beta: 0.2 }, confidence: 0.8 },
+        },
+        usage: { input_tokens: 7, output_tokens: 9 },
+      })
+    },
+  }
+  const seenPaths: string[] = []
+  const mergeRoute = {
+    // The real merge-gateway package Zod-validates every chunk
+    // (`id/object/created/model` required); the bare `sse()` shape
+    // fails validation and TS retries to exhaustion (11 hits)
+    // while tolerant decoders answer in 1. Emit complete chunks.
+    POST: async (request: Request) => {
+      const input = await request.json()
+      seenPaths.push(new URL(request.url).pathname)
+      assert.ok(String(input.model).includes("fixture"), `unexpected merge-gateway model ${input.model}`)
+      hits.base += 1
+      const chunks = [
+        { id: "x", object: "chat.completion.chunk", created: 1, model: input.model, choices: [{ index: 0, delta: { role: "assistant", content: "Merge gateway mock answer." }, finish_reason: null }] },
+        { id: "x", object: "chat.completion.chunk", created: 1, model: input.model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } },
+      ]
+      return new Response(`${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`, {
+        headers: { "content-type": "text/event-stream" },
+      })
+    },
+  }
+  const elevenlabsRoute = {
+    POST: async (request: Request) => {
+      const form = await request.formData()
+      assert.ok(String(form.get("model_id") ?? form.get("model") ?? "").includes("fixture"), "unexpected elevenlabs model")
+      hits.base += 1
+      return Response.json({ text: "ElevenLabs mock transcript", language_code: "en", language_probability: 0.99 })
+    },
+  }
+  const assemblyaiUploadRoute = {
+    POST: async (request: Request) => {
+      seenPaths.push(new URL(request.url).pathname)
+      hits.base += 1
+      return Response.json({ upload_url: `${new URL(request.url).origin}/v2/uploaded-fixture` })
+    },
+  }
+  const assemblyaiCreateRoute = {
+    POST: async (request: Request) => {
+      const input = await request.json()
+      seenPaths.push(new URL(request.url).pathname)
+      hits.base += 1
+      return Response.json({
+        id: "aai-task-1",
+        status: "completed",
+        text: "AssemblyAI mock transcript",
+        language_code: "en",
+        audio_duration: 1.5,
+      })
+    },
+  }
+  const assemblyaiStatusRoute = {
+    GET: async (request: Request) => {
+      seenPaths.push(new URL(request.url).pathname)
+      hits.base += 1
+      return Response.json({
+        id: "aai-task-1",
+        status: "completed",
+        text: "AssemblyAI mock transcript",
+        language_code: "en",
+        audio_duration: 1.5,
+      })
+    },
+  }
+  const deepgramRoute = {
+    POST: async (request: Request) => {
+      seenPaths.push(new URL(request.url).pathname)
+      hits.base += 1
+      return Response.json({
+        metadata: { request_id: "dg-1", duration: 1.5 },
+        results: {
+          channels: [
+            { alternatives: [{ transcript: "Deepgram mock transcript" }], detected_language: "en" },
+          ],
+        },
+      })
+    },
+  }
+  const openaiTranscriptionRoute = {
+    POST: async (request: Request) => {
+      seenPaths.push(new URL(request.url).pathname)
+      hits.base += 1
+      return Response.json({ text: "OpenAI mock transcript", language: "en", duration: 1.5 })
+    },
+  }
+  const googleTranscriptionRoute = {
+    POST: async (request: Request) => {
+      seenPaths.push(new URL(request.url).pathname)
+      assert.ok(new URL(request.url).pathname.endsWith(":generateContent"), `unexpected google path ${request.url}`)
+      hits.base += 1
+      return Response.json({
+        candidates: [
+          {
+            content: {
+              role: "model",
+              parts: [
+                {
+                  audioTranscription: {
+                    text: "Google mock transcript",
+                    words: [
+                      { word: "Google", startOffset: "0s", endOffset: "0.4s" },
+                      { word: "mock", startOffset: "0.5s", endOffset: "0.9s" },
+                      { word: "transcript", startOffset: "1s", endOffset: "1.5s" },
+                    ],
+                  },
+                },
+              ],
+            },
+            finishReason: "STOP",
+          },
+        ],
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 2, totalTokenCount: 12 },
+        modelVersion: "fixture-gemini-transcribe-model",
+        responseId: "resp-google-fixture",
+      })
+    },
+  }
+  const seedanceCreateRoute = {
+    POST: async (request: Request) => {
+      const input = await request.json()
+      seenPaths.push(new URL(request.url).pathname)
+      assert.ok(String(input.model).includes("fixture"), `unexpected seedance model ${input.model}`)
+      hits.base += 1
+      return Response.json({ id: "seedance-task-1" })
+    },
+  }
+  const seedanceStatusRoute = {
+    GET: async (request: Request) => {
+      seenPaths.push(new URL(request.url).pathname)
+      hits.base += 1
+      return Response.json({
+        id: "seedance-task-1",
+        model: "fixture-seedance-model",
+        status: "succeeded",
+        content: { video_url: "http://127.0.0.1/fixture-video.mp4" },
+        usage: { completion_tokens: 42, total_tokens: 42 },
+      })
+    },
+  }
+  const base = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    routes: {
+      "/v1/systemone": systemoneRoute,
+      "/v1/speech-to-text": elevenlabsRoute,
+      "/v2/upload": assemblyaiUploadRoute,
+      "/v2/transcript": assemblyaiCreateRoute,
+      "/v2/transcript/*": assemblyaiStatusRoute,
+      "/v1/listen": deepgramRoute,
+      "/audio/transcriptions": openaiTranscriptionRoute,
+      "/models/*:generateContent": googleTranscriptionRoute,
+      "/contents/generations/tasks": seedanceCreateRoute,
+      "/contents/generations/tasks/*": seedanceStatusRoute,
+      "/v1/ai-sdk/chat/completions": mergeRoute,
+      "/v1/chat/completions": route("base", "Base mock answer."),
+      "/compatible-mode/v1/chat/completions": alibabaRoute,
+      "/api/v1/chat/completions": veniceRoute,
+      "/v1/responses": responsesRoute,
+      "/v1/messages": messagesRoute,
+      "/model/*/converse-stream": converseRoute,
+      "/fixture-vertex-messages-model:streamRawPredict": vertexMessagesRoute,
+    },
+  })
+  const mutated = Bun.serve({ hostname: "127.0.0.1", port: 0, routes: { "/v1/chat/completions": route("mutated", "Mutated mock answer.") } })
+  const model2 = { providerID: "aisdk-fixture-2", id: "fixture-model-2" }
+  return {
+    model,
+    model2,
+    hits,
+    mutatedBaseURL: new URL("/v1", mutated.url).href,
+    seenPaths,
+    close() {
+      void base.stop(true)
+      void mutated.stop(true)
+    },
+    config: {
+      update: "disable",
+      snapshots: false,
+      permissions: [permission],
+      agents: { title: { disabled: true } },
+      model: `${model.providerID}/${model.id}`,
+      providers: {
+        [model.providerID]: {
+          name: "AISDK fixture",
+          package: "aisdk:@ai-sdk/openai-compatible",
+          settings: { apiKey: "base-key", baseURL: new URL("/v1", base.url).href },
+          models: {
+            [model.id]: {
+              name: "Fixture model",
+              capabilities: { input: ["text"], output: ["text"], tools: true },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        [model2.providerID]: {
+          name: "AISDK fixture two",
+          package: "aisdk:@ai-sdk/openai-compatible",
+          settings: { apiKey: "base2-key", baseURL: new URL("/v1", base.url).href },
+          models: {
+            [model2.id]: {
+              name: "Fixture model two",
+              capabilities: { input: ["text"], output: ["text"], tools: true },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "aisdk-responses-fixture": {
+          name: "AISDK responses fixture",
+          package: "aisdk:@ai-sdk/openai",
+          settings: { apiKey: "responses-key", baseURL: new URL("/v1", base.url).href },
+          models: {
+            "fixture-responses-model": {
+              name: "Fixture responses model",
+              capabilities: { input: ["text"], output: ["text"], tools: true },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "aisdk-messages-fixture": {
+          name: "AISDK messages fixture",
+          package: "aisdk:@ai-sdk/anthropic",
+          settings: { apiKey: "messages-key", baseURL: new URL("/v1", base.url).href },
+          models: {
+            "fixture-messages-model": {
+              name: "Fixture messages model",
+              capabilities: { input: ["text"], output: ["text"], tools: true },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "aisdk-bedrock-fixture": {
+          name: "AISDK bedrock fixture",
+          package: "aisdk:@ai-sdk/amazon-bedrock",
+          settings: { apiKey: "bedrock-key", region: "us-east-1", baseURL: base.url.href },
+          models: {
+            "fixture-bedrock-model": {
+              name: "Fixture bedrock model",
+              capabilities: { input: ["text"], output: ["text"], tools: true },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "bedrock-native-fixture": {
+          name: "Bedrock native fixture",
+          package: "@opencode/ai/providers/amazon-bedrock",
+          settings: { apiKey: "bedrock-key", region: "us-east-1", baseURL: base.url.href },
+          models: {
+            "fixture-bedrock-model": {
+              name: "Fixture bedrock model",
+              capabilities: { input: ["text"], output: ["text"], tools: true },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "aisdk-vertex-anthropic-fixture": {
+          name: "AISDK vertex anthropic fixture",
+          package: "aisdk:@ai-sdk/google-vertex/anthropic",
+          settings: { project: "fixture-project", location: "us-east1", baseURL: base.url.href },
+          models: {
+            "fixture-vertex-messages-model": {
+              name: "Fixture vertex messages model",
+              capabilities: { input: ["text"], output: ["text"], tools: true },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "aisdk-alibaba-fixture": {
+          name: "AISDK alibaba fixture",
+          package: "aisdk:@ai-sdk/alibaba",
+          settings: { apiKey: "alibaba-key", region: "ap-southeast-1", baseURL: new URL("/compatible-mode/v1", base.url).href },
+          models: {
+            "fixture-alibaba-model": {
+              name: "Fixture alibaba model",
+              capabilities: { input: ["text"], output: ["text"], tools: true },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "aisdk-venice-fixture": {
+          name: "AISDK venice fixture",
+          package: "aisdk:venice-ai-sdk-provider",
+          settings: { apiKey: "venice-key", baseURL: new URL("/api/v1", base.url).href },
+          models: {
+            "fixture-venice-model": {
+              name: "Fixture venice model",
+              capabilities: { input: ["text"], output: ["text"], tools: true },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "aisdk-merge-fixture": {
+          name: "AISDK merge fixture",
+          package: "aisdk:merge-gateway-ai-sdk-provider",
+          settings: { apiKey: "merge-key", baseURL: new URL("/v1/ai-sdk", base.url).href },
+          models: {
+            "fixture-merge-model": {
+              name: "Fixture merge model",
+              capabilities: { input: ["text"], output: ["text"], tools: true },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "aisdk-aihubmix-fixture": {
+          name: "AISDK aihubmix fixture",
+          package: "aisdk:@aihubmix/ai-sdk-provider",
+          settings: { apiKey: "aihubmix-key", baseURL: base.url.href },
+          models: {
+            "fixture-aihubmix-model": {
+              name: "Fixture aihubmix model",
+              capabilities: { input: ["text"], output: ["text"], tools: true },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "aisdk-aihubmix-fixture": {
+          name: "AISDK aihubmix fixture",
+          package: "aisdk:@aihubmix/ai-sdk-provider",
+          settings: { apiKey: "aihubmix-key", baseURL: base.url.href },
+          models: {
+            "fixture-aihubmix-model": {
+              name: "Fixture aihubmix model",
+              capabilities: { input: ["text"], output: ["text"], tools: true },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "aisdk-qvac-fixture": {
+          name: "AISDK qvac fixture",
+          package: "aisdk:@qvac/ai-sdk-provider",
+          settings: { apiKey: "qvac-key", baseURL: new URL("/v1", base.url).href },
+          models: {
+            "fixture-qvac-model": {
+              name: "Fixture qvac model",
+              capabilities: { input: ["text"], output: ["text"], tools: true },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "aisdk-salad-fixture": {
+          name: "AISDK salad fixture",
+          package: "aisdk:@saladtechnologies-oss/ai-sdk-provider",
+          settings: { apiKey: "salad-key", baseURL: new URL("/v1", base.url).href },
+          models: {
+            "fixture-salad-model": {
+              name: "Fixture salad model",
+              capabilities: { input: ["text"], output: ["text"], tools: true },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "assemblyai-tx-fixture": {
+          name: "AssemblyAI TX fixture",
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: { apiKey: "assemblyai-key", baseURL: base.url.href },
+          models: {
+            "fixture-tx-model": {
+              name: "Fixture tx model",
+              type: "transcription",
+              package: "@opencode/ai/providers/assemblyai/transcriptions",
+              capabilities: { input: ["audio"], output: ["text"], tools: false },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "deepgram-tx-fixture": {
+          name: "Deepgram TX fixture",
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: { apiKey: "deepgram-key", baseURL: base.url.href },
+          models: {
+            "fixture-tx-model": {
+              name: "Fixture tx model",
+              type: "transcription",
+              package: "@opencode/ai/providers/deepgram/transcriptions",
+              capabilities: { input: ["audio"], output: ["text"], tools: false },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "openai-tx-fixture": {
+          name: "OpenAI TX fixture",
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: { apiKey: "openai-key", baseURL: base.url.href },
+          models: {
+            "fixture-tx-model": {
+              name: "Fixture tx model",
+              type: "transcription",
+              package: "@opencode/ai/providers/openai/transcriptions",
+              capabilities: { input: ["audio"], output: ["text"], tools: false },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "google-tx-fixture": {
+          name: "Google TX fixture",
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: { apiKey: "google-key", baseURL: base.url.href },
+          models: {
+            "fixture-gemini-transcribe-model": {
+              name: "Fixture transcribe model",
+              type: "transcription",
+              package: "@opencode/ai/providers/google/transcriptions",
+              capabilities: { input: ["audio"], output: ["text"], tools: false },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "byteplus-seedance-fixture": {
+          name: "BytePlus Seedance fixture",
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: { apiKey: "byteplus-key", baseURL: base.url.href },
+          models: {
+            "fixture-seedance-model": {
+              name: "Fixture seedance model",
+              type: "video",
+              package: "@opencode/ai/providers/byteplus/videos",
+              capabilities: { input: ["text"], output: ["video"], tools: false },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "volcengine-seedance-fixture": {
+          name: "Volcengine Seedance fixture",
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: { apiKey: "volcengine-key", baseURL: base.url.href },
+          models: {
+            "fixture-seedance-model": {
+              name: "Fixture seedance model",
+              type: "video",
+              package: "@opencode/ai/providers/volcengine/videos",
+              capabilities: { input: ["text"], output: ["video"], tools: false },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "aisdk-elevenlabs-fixture": {
+          name: "AISDK elevenlabs fixture",
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: { apiKey: "elevenlabs-key", baseURL: base.url.href },
+          models: {
+            "fixture-elevenlabs-model": {
+              name: "Fixture elevenlabs model",
+              type: "transcription",
+              package: "aisdk:@ai-sdk/elevenlabs",
+              capabilities: { input: ["audio"], output: ["text"], tools: false },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "elevenlabs-native-fixture": {
+          name: "ElevenLabs native fixture",
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: { apiKey: "elevenlabs-key", baseURL: base.url.href },
+          models: {
+            "fixture-elevenlabs-model": {
+              name: "Fixture elevenlabs model",
+              type: "transcription",
+              package: "@opencode/ai/providers/elevenlabs",
+              capabilities: { input: ["audio"], output: ["text"], tools: false },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "aisdk-typesafe-fixture": {
+          name: "AISDK typesafe fixture",
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: { apiKey: "typesafe-key", baseURL: new URL("/v1", base.url).href },
+          models: {
+            "fixture-typesafe-model": {
+              name: "Fixture typesafe model",
+              type: "decision",
+              package: "aisdk:@ai-sdk/typesafe-ai",
+              capabilities: { input: ["text"], output: ["text"], tools: true },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+        "typesafe-native-fixture": {
+          name: "TypeSafe native fixture",
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: { apiKey: "typesafe-key", baseURL: new URL("/v1", base.url).href },
+          models: {
+            "fixture-typesafe-model": {
+              name: "Fixture typesafe model",
+              type: "decision",
+              package: "@opencode/ai/providers/typesafe-ai/decisions",
+              capabilities: { input: ["text"], output: ["text"], tools: true },
+              limit: { context: 32_000, output: 2_000 },
+            },
+          },
+        },
+      },
+    },
+  }
 }
 
 function pluginCommandModel() {
@@ -8069,6 +10649,10 @@ async function recordPluginSessionGmc(
   }
   const id = "ses_plugin_gmc"
   await api("/api/session", "POST", { id, agent: "build", location: { directory: root }, model: fixture.model })
+  // Warm the shared HTTP client on the main runtime first: the deep
+  // `session.generate` below used to stall on the pooled connection.
+  await api(`/api/session/${id}/prompt`, "POST", { id: "msg_gmc_warm", text: "Warm the model." })
+  await api(`/api/experimental/session/${id}/wait`, "POST")
   const ran = await exchange(`/api/session/${id}/command`, "POST", { name: "gmc-run", text: "go" })
   records.push({ name: "plugin gmc invoked", status: ran.status, body: ran.body })
   await api(`/api/experimental/session/${id}/wait`, "POST")
@@ -9784,6 +12368,88 @@ async function recordPtyAttach(origin: string, root: string, password: string) {
 
   const badCursor = await connect("cursor=-1")
   records.push({ name: "pty attach bad cursor", status: 200, body: summarize(badCursor) })
+
+  await exchange(`/api/experimental/persistent-pty/${ptyID}`, "DELETE")
+  return records
+}
+
+async function recordPtyVtEdit(origin: string, root: string, password: string) {
+  const records: { name: string; status?: number; body: unknown }[] = []
+  const exchange = sessionExchange(origin, password)
+  const id = "ses_pty_vt_edit_fixture"
+  const sessionReply = await exchange("/api/session", "POST", {
+    id,
+    title: "PTY VT edit fixture",
+    agent: "build",
+    location: { directory: root },
+  })
+  assert.equal(sessionReply.status, 200, `create session: ${JSON.stringify(sessionReply)}`)
+  // Phase 1: IL at line 2, DL at line 3, ICH/DCH on line 1.
+  // Phase 2: DECSTBM region 2;4 with IND inside it, save/restore.
+  const script =
+    "printf 'AAAA\\nBBBB\\nCCCC\\nDDDD\\nEEEE\\nFFFF\\n'; sleep 2; " +
+    "printf '\\033[2;1H\\033[LINS1\\n'; sleep 2; " +
+    "printf '\\033[3;1H\\033[2M'; sleep 2; " +
+    "printf '\\033[1;3H\\033[2@XY'; printf '\\033[1;7H\\033[P'; sleep 2; " +
+    "printf '\\033[2;4r\\033[4;1H\\033D\\033DZZ\\n'; sleep 2; " +
+    "printf '\\033[1;1H\\0337'; printf 'MOVED'; printf '\\0338'; printf '\\n'; sleep 2; " +
+    "printf '\\033[2;1HAB\\033[3b'; sleep 2; " +
+    "printf '\\033[S'; sleep 2; " +
+    "printf '\\033[1;1H'; sleep 2; " +
+    "printf '\\033MUP'; printf '\\n'; sleep 30"
+  const created = await exchange(`/api/experimental/session/${id}/terminal`, "POST", {
+    command: "sh",
+    args: ["-c", script],
+    title: "VT edit terminal",
+    env: {},
+    size: { cols: 20, rows: 6 },
+  })
+  assert.ok(created.status >= 200 && created.status < 300, `create terminal: ${JSON.stringify(created)}`)
+  const ptyID = (created.body?.data as { id: string }).id
+  const snapshotText = async () => {
+    const reply = await exchange(`/api/experimental/persistent-pty/${ptyID}/snapshot`)
+    assert.equal(reply.status, 200, `snapshot poll: ${JSON.stringify(reply)}`)
+    return (reply.body?.data as { text: string }).text
+  }
+  const waitFor = async (needle: string) => {
+    let text: string | undefined
+    for (let attempt = 0; attempt < 60; attempt++) {
+      text = await snapshotText()
+      if (text.includes(needle)) return text
+      await new Promise((resolve) => setTimeout(resolve, 120))
+    }
+    throw new Error(`snapshot never contained ${needle}: ${text}`)
+  }
+  const afterInsert = await waitFor("INS1")
+  records.push({ name: "pty vt edit after insert lines", status: 200, body: { text: afterInsert } })
+
+  const afterEdits = await waitFor("XY")
+  records.push({ name: "pty vt edit after char edits", status: 200, body: { text: afterEdits } })
+
+  const afterRegion = await waitFor("ZZ")
+  records.push({ name: "pty vt edit after region scroll", status: 200, body: { text: afterRegion } })
+
+  const afterRestore = await waitFor("MOVED")
+  records.push({ name: "pty vt edit after restore", status: 200, body: { text: afterRestore } })
+
+  const afterRepeat = await waitFor("ABBBB")
+  records.push({ name: "pty vt edit after repeat", status: 200, body: { text: afterRepeat } })
+
+  const afterScrollOnly = await waitFor("ABBBB")
+  records.push({ name: "pty vt edit after scroll only", status: 200, body: { text: afterScrollOnly } })
+
+  const afterScrollUp = await waitFor("UP")
+  records.push({ name: "pty vt edit after scroll up", status: 200, body: { text: afterScrollUp } })
+
+  const updated = await exchange(`/api/experimental/persistent-pty/${ptyID}`, "PUT", { size: { cols: 20, rows: 6 } })
+  assert.ok(updated.status >= 200 && updated.status < 300, `update size: ${JSON.stringify(updated)}`)
+  const readReply = await exchange(`/api/experimental/session/${id}/terminal/read`)
+  assert.equal(readReply.status, 200, `read: ${JSON.stringify(readReply)}`)
+  records.push({
+    name: "pty vt edit read screen",
+    status: readReply.status,
+    body: { screen: (readReply.body?.data as { screen: unknown }).screen },
+  })
 
   await exchange(`/api/experimental/persistent-pty/${ptyID}`, "DELETE")
   return records

@@ -46,6 +46,9 @@ struct State {
     settings_paused: bool,
     settings_until: Option<i64>,
     session_bells: IndexMap<String, Bell>,
+    /// `push:sent:<id>` registry (TS `KV`): which devices got a notification,
+    /// so a later clear reaches only them.
+    sent: IndexMap<String, (String, Vec<String>)>,
 }
 
 static PUSH: std::sync::OnceLock<Arc<Mutex<State>>> = std::sync::OnceLock::new();
@@ -184,6 +187,12 @@ fn info_value(state: &State, now: i64) -> serde_json::Value {
         .map(|(id, bell)| (id.clone(), bell_value(bell)))
         .collect();
     serde_json::json!({ "settings": settings, "devices": devices, "sessions": sessions })
+}
+
+/// Whether any phone is registered (TS `PushList.hasDevices`), for the
+/// plugin host's `experimental.push.send` gate.
+pub(super) async fn has_devices() -> bool {
+    state().lock().await.devices.len() > 0
 }
 
 /// `GET /api/experimental/push`
@@ -448,4 +457,347 @@ pub(super) async fn set_settings(body: Incoming, store: &Store) -> error::Result
         serde_json::json!({ "paused": false })
     };
     json(StatusCode::OK, serde_json::json!({ "data": value }))
+}
+
+// ---------------------------------------------------------------------------
+// Sender (TS `PushSender`): seal + POST fan-out with retries, `sent`
+// registry for clears. The relay delivers a silent box without an alert;
+// it only wakes the app.
+
+const MAX_MESSAGE_BYTES: usize = 2600;
+const MAX_BODY_CHARS: usize = 200;
+const PUSH_ATTEMPTS: u32 = 3;
+const PUSH_CONTEXT: &[u8] = b"OpenCode mobile notifications v2";
+
+/// One notification about to be delivered (TS `PushSender.Notification`).
+#[derive(Clone)]
+pub(super) struct Notification {
+    pub(super) id: String,
+    pub(super) ntype: String,
+    pub(super) session_id: String,
+    pub(super) directory: String,
+    pub(super) time: i64,
+    pub(super) title: String,
+    pub(super) body: String,
+    pub(super) data: serde_json::Value,
+    pub(super) attention: bool,
+}
+
+/// Encrypts a message for one phone: base64 of nonce, ciphertext and tag
+/// (TS `PushCrypto.seal`: AES-256-GCM, AAD `<context>:<device id>`).
+fn seal(secret_b64: &str, device_id: &str, plaintext: &str) -> Option<String> {
+    use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+    use ring::rand::{SecureRandom, SystemRandom};
+
+    let secret = STANDARD.decode(secret_b64).ok()?;
+    if secret.len() != 32 {
+        return None;
+    }
+    let rng = SystemRandom::new();
+    let mut nonce_bytes = [0u8; 12];
+    rng.fill(&mut nonce_bytes).ok()?;
+    let key = UnboundKey::new(&AES_256_GCM, &secret).ok()?;
+    let sealing = LessSafeKey::new(key);
+    let aad_text = format!("{}:{}", String::from_utf8_lossy(PUSH_CONTEXT), device_id);
+    let mut body = plaintext.as_bytes().to_vec();
+    sealing
+        .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce_bytes), Aad::from(aad_text.as_bytes()), &mut body)
+        .ok()?;
+    let mut out = nonce_bytes.to_vec();
+    out.extend_from_slice(&body);
+    Some(STANDARD.encode(out))
+}
+
+/// Drops chars from the end of `text` until its JSON is at least `bytes`
+/// shorter, then adds "…" (TS `shorten`). `None` when nothing is left.
+fn shorten(text: &str, bytes: usize) -> Option<String> {
+    let mut chars: Vec<char> = text.chars().collect();
+    let mut dropped = 0usize;
+    while !chars.is_empty() && dropped < bytes + 3 {
+        let ch = chars.pop()?;
+        let mut buf = [0u8; 4];
+        let encoded = serde_json::to_string(ch.encode_utf8(&mut buf)).ok()?;
+        dropped += encoded.len().saturating_sub(2);
+    }
+    if chars.is_empty() {
+        return None;
+    }
+    let mut out: String = chars.into_iter().collect();
+    out.push('…');
+    Some(out)
+}
+
+/// The JSON the phone decrypts (TS `PushSender.message`), cut so the box
+/// stays within the relay limit. Ids, title and body are never cut; body
+/// is capped at 200 chars first.
+fn message_text(notification: &Notification) -> String {
+    let chars: Vec<char> = notification.body.chars().collect();
+    let body: String = if chars.len() > MAX_BODY_CHARS {
+        let mut cut: String = chars[..MAX_BODY_CHARS - 1].iter().collect();
+        cut.push('…');
+        cut
+    } else {
+        notification.body.clone()
+    };
+    let make = |data: &serde_json::Value| -> String {
+        let mut value = serde_json::json!({
+            "v": 1,
+            "type": notification.ntype,
+            "id": notification.id,
+            "time": notification.time,
+            "sessionID": notification.session_id,
+            "directory": notification.directory,
+            "title": notification.title,
+            "body": body,
+            "data": data,
+        });
+        if notification.attention {
+            value["attention"] = serde_json::json!(true);
+        }
+        serde_json::to_string(&value).unwrap_or_default()
+    };
+    let mut data = notification.data.clone();
+    let initial = make(&data);
+    if initial.len() <= MAX_MESSAGE_BYTES {
+        return initial;
+    }
+    // Cut steps in TS order: inlineReply, text, error.message, resources,
+    // field options descriptions, field descriptions. Each cut measures
+    // against the full serialized message.
+    let over = |candidate: &serde_json::Value| -> usize { make(candidate).len().saturating_sub(MAX_MESSAGE_BYTES) };
+    let mut sizes_ok = false;
+    if data.get("inlineReply").is_some() {
+        data.as_object_mut().map(|map| map.remove("inlineReply"));
+        data.as_object_mut().map(|map| map.insert("truncated".into(), serde_json::json!(true)));
+        sizes_ok = make(&data).len() <= MAX_MESSAGE_BYTES;
+    }
+    if !sizes_ok && data.get("text").is_some() {
+        data.as_object_mut().map(|map| map.remove("text"));
+        data.as_object_mut().map(|map| map.insert("truncated".into(), serde_json::json!(true)));
+        sizes_ok = make(&data).len() <= MAX_MESSAGE_BYTES;
+    }
+    if !sizes_ok
+        && let Some(message) = data
+            .get("error")
+            .and_then(|error| error.get("message"))
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned)
+    {
+        let marked = {
+            let mut marked = data.clone();
+            marked.as_object_mut().map(|map| map.insert("truncated".into(), serde_json::json!(true)));
+            marked
+        };
+        if let Some(short) = shorten(&message, over(&marked)) {
+            if let Some(error) = data.get_mut("error") {
+                error.as_object_mut().map(|map| map.insert("message".into(), serde_json::json!(short)));
+            }
+            data.as_object_mut().map(|map| map.insert("truncated".into(), serde_json::json!(true)));
+            sizes_ok = make(&data).len() <= MAX_MESSAGE_BYTES;
+        }
+    }
+    if !sizes_ok && let Some(resources) = data.get("resources").and_then(serde_json::Value::as_array).cloned() {
+        let total = resources.len();
+        let mut kept: Vec<serde_json::Value> = Vec::new();
+        for item in &resources {
+            let mut candidate = data.clone();
+            let mut trial = kept.clone();
+            trial.push(item.clone());
+            if let Some(map) = candidate.as_object_mut() {
+                map.insert("resources".into(), serde_json::json!(trial));
+                map.insert("truncated".into(), serde_json::json!(true));
+                if trial.len() < total {
+                    map.insert("resourceCount".into(), serde_json::json!(total));
+                }
+            }
+            let over_bytes = over(&candidate);
+            if over_bytes > 0 {
+                if let Some(text) = item.as_str()
+                    && let Some(short) = shorten(text, over_bytes)
+                {
+                    kept.push(serde_json::json!(short));
+                }
+                break;
+            }
+            kept.push(item.clone());
+        }
+        if let Some(map) = data.as_object_mut() {
+            map.insert("resources".into(), serde_json::json!(kept));
+            map.insert("truncated".into(), serde_json::json!(true));
+            // resourceCount only when something was dropped (TS: kept < all).
+        }
+        sizes_ok = make(&data).len() <= MAX_MESSAGE_BYTES;
+    }
+    if sizes_ok {
+        return make(&data);
+    }
+    // Final fallback: keep only the id-ish fields (TS last `make`).
+    let keep = [
+        "requestID",
+        "formID",
+        "replySessionID",
+        "kind",
+        "fieldCount",
+        "decisions",
+        "outcome",
+        "messageID",
+        "idleMessageID",
+        "background",
+    ];
+    let mut slim = serde_json::Map::new();
+    if let Some(map) = data.as_object() {
+        for key in keep {
+            if let Some(value) = map.get(key) {
+                slim.insert(key.to_owned(), value.clone());
+            }
+        }
+    }
+    slim.insert("truncated".into(), serde_json::json!(true));
+    make(&serde_json::Value::Object(slim))
+}
+
+/// Bell level for a device+session (TS `PushSender.level`).
+fn effective_level(device: &Device, sessions: &IndexMap<String, Bell>, session_id: &str, now: i64) -> String {
+    let device_bell = device.sessions.get(session_id).filter(|bell| bell.until.is_none_or(|until| until > now));
+    if let Some(bell) = device_bell {
+        return bell.level.clone();
+    }
+    if let Some(bell) = sessions.get(session_id).filter(|bell| bell.until.is_none_or(|until| until > now)) {
+        return bell.level.clone();
+    }
+    device.settings_default.clone()
+}
+
+/// Deliver one sealed box to one device (TS `PushSender.push`): POST
+/// `{box}` (or `{box, silent}`), 3 attempts with 1s backoff, 404/410
+/// deregisters the device when the callback matches.
+async fn deliver_box(device: &Device, text: &str, silent: bool) -> Result<(), String> {
+    let Some(box_text) = seal(&device.secret, &device.id, text) else {
+        return Err("seal failed".to_owned());
+    };
+    let transport = opencode_ai::ReqwestTransport::new(opencode_ai::ReqwestTransport::fresh_client());
+    let payload = if silent {
+        serde_json::json!({ "box": box_text, "silent": true })
+    } else {
+        serde_json::json!({ "box": box_text })
+    };
+    let body_value = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    for attempt in 1..=PUSH_ATTEMPTS {
+        let status: Option<u16> = {
+            use opencode_ai::transport::Transport as _;
+            let mut headers = std::collections::BTreeMap::new();
+            headers.insert("content-type".to_owned(), "application/json".to_owned());
+            let request = opencode_ai::transport::HttpRequest {
+                method: "POST".to_owned(),
+                url: device.callback_url.clone(),
+                headers,
+                body: Some(Bytes::from(body_value.clone())),
+            };
+            match transport.send(request).await {
+                Ok(response) => Some(response.status),
+                Err(_error) => None,
+            }
+        };
+        match status {
+            Some(404 | 410) => {
+                let mut guard = state().lock().await;
+                if guard.devices.get(&device.id).is_some_and(|stored| stored.callback_url == device.callback_url) {
+                    guard.devices.shift_remove(&device.id);
+                }
+                return Ok(());
+            }
+            Some(status) if status < 300 => return Ok(()),
+            Some(status) if status < 500 => return Err(format!("relay rejected a push notification: {status}")),
+            _ => {
+                if attempt < PUSH_ATTEMPTS {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+            }
+        }
+    }
+    Err(format!("gave up sending a push notification after {PUSH_ATTEMPTS} attempts"))
+}
+
+/// Sends a notification to every phone that wants it (TS
+/// `PushSender.deliver`): global pause, per-device pause, bell level
+/// gating, `sent` registry written before pushing.
+pub(super) async fn send_notification(notification: Notification) {
+    let now = now_ms();
+    let (targets, previous): (Vec<Device>, Option<Vec<String>>) = {
+        let guard = state().lock().await;
+        let paused = guard.settings_paused && guard.settings_until.is_none_or(|until| until > now);
+        if paused {
+            return;
+        }
+        let devices: Vec<Device> = guard
+            .devices
+            .values()
+            .filter(|device| device.expires_at > now)
+            .filter(|device| !device.paused)
+            .filter(|device| {
+                let wanted = effective_level(device, &guard.session_bells, &notification.session_id, now);
+                wanted != "none" && !(wanted == "attention" && !notification.attention)
+            })
+            .cloned()
+            .collect();
+        let previous = guard.sent.get(&notification.id).map(|(_, ids)| ids.clone());
+        (devices, previous)
+    };
+    if targets.is_empty() {
+        return;
+    }
+    {
+        let mut guard = state().lock().await;
+        let mut merged: Vec<String> = previous.unwrap_or_default();
+        for device in &targets {
+            if !merged.contains(&device.id) {
+                merged.push(device.id.clone());
+            }
+        }
+        guard.sent.insert(notification.id.clone(), (notification.session_id.clone(), merged));
+    }
+    let text = message_text(&notification);
+    for device in &targets {
+        let _ = deliver_box(device, &text, false).await;
+    }
+}
+
+/// Clears notifications from the phones that got them (TS
+/// `PushSender.clear`): silent boxes with `{v:1, type:"clear", ids, time}`.
+pub(super) async fn clear_notifications(ids: &[String], time: i64) {
+    if ids.is_empty() {
+        return;
+    }
+    let mut cleared: Vec<(String, Vec<String>)> = Vec::new();
+    {
+        let mut guard = state().lock().await;
+        for id in ids {
+            if let Some((_, devices)) = guard.sent.shift_remove(id) {
+                cleared.push((id.clone(), devices));
+            }
+        }
+    }
+    if cleared.is_empty() {
+        return;
+    }
+    let now = now_ms();
+    let devices: Vec<Device> = {
+        let guard = state().lock().await;
+        guard.devices.values().filter(|device| device.expires_at > now).cloned().collect()
+    };
+    for (id, device_ids) in &cleared {
+        let text = serde_json::json!({ "v": 1, "type": "clear", "ids": [id], "time": time }).to_string();
+        for device in devices.iter().filter(|device| device_ids.contains(&device.id)) {
+            let _ = deliver_box(device, &text, true).await;
+        }
+    }
+}
+
+/// Clears every notification sent for a session (TS `PushSender.clearSession`).
+pub(super) async fn clear_session_notifications(session_id: &str, time: i64) {
+    let ids: Vec<String> = {
+        let guard = state().lock().await;
+        guard.sent.iter().filter(|(_, (owner, _))| owner == session_id).map(|(id, _)| id.clone()).collect()
+    };
+    clear_notifications(&ids, time).await;
 }

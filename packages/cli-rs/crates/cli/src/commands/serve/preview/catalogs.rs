@@ -3,8 +3,9 @@
 //! Ports the read side of the TS catalog services for the sources the preview implements:
 //! builtin agents/commands/skills, effective-config overlays (global permissions, per-agent
 //! and per-provider/model values, commands, references), markdown discovery under config
-//! directory entries and compatibility roots, the `files` reference, and the bundled
-//! models.dev `opencode` provider catalog. Live reload, integration/wellknown documents,
+//! directory entries and compatibility roots, the `files` reference, the bundled
+//! models.dev `opencode` provider catalog, and local provider discovery (ollama/lmstudio/
+//! vllm over their HTTP APIs). Live reload, integration/wellknown documents,
 //! MCP prompts, remote skill sources, session-derived default-model fallback, and the rest
 //! of the models.dev catalog are not faked here.
 
@@ -36,6 +37,8 @@ mod aisdk_native;
 mod models_dev;
 mod provider_packages;
 mod variant;
+
+pub(super) mod catalog_local;
 
 const PROMPT_EXPLORE: &str = include_str!("catalogs/assets-explore.txt");
 const PROMPT_TITLE: &str = include_str!("catalogs/assets-title.txt");
@@ -80,6 +83,27 @@ pub(super) async fn agents_for_root(root: &str, store: &Store) -> Vec<AgentInfo>
 pub(super) async fn skills_for_root(root: &str, store: &Store) -> Vec<SkillInfo> {
     match input_for(None, Some(root), store, "skill lookup").await {
         Ok((_, input)) => skills_for(&input).await,
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Effective commands for a location root (plugin host `command.list`).
+pub(super) async fn commands_for_root(root: &str, store: &Store) -> Vec<CommandInfo> {
+    match input_for(None, Some(root), store, "command lookup").await {
+        Ok((_, input)) => commands_for(&input).await,
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Effective commands over already-activated local plugins only: used by
+/// catalog notifications so projecting a command change never triggers a
+/// nested activation batch (TS `State.get()` read).
+pub(super) async fn commands_for_root_cached(root: &str, store: &Store) -> Vec<CommandInfo> {
+    match input_for(None, Some(root), store, "command lookup").await {
+        Ok((_, input)) => {
+            let loaded = super::plugin::loaded_locals_cached(&input.root).await;
+            commands_for_loaded(&input, loaded).await
+        }
         Err(_) => Vec::new(),
     }
 }
@@ -918,7 +942,19 @@ pub(super) async fn model_list(
         Ok(pair) => pair,
         Err(reply) => return Ok(reply),
     };
-    let models = models_for(&input).into_iter().filter(|model| model.enabled).collect();
+    // TS `server.model` lists `Model.available(types)`: no `types` means chat
+    // models only (TS splits non-chat types out of the default listing).
+    let types = query_values(query, "types");
+    let models: Vec<ModelInfo> = models_for(&input)
+        .into_iter()
+        .filter(|model| {
+            model.enabled
+                && match types.as_deref() {
+                    Some(wanted) => wanted.iter().any(|t| model.r#type.as_deref() == Some(t.as_str())),
+                    None => is_chat(model),
+                }
+        })
+        .collect();
     json(StatusCode::OK, ModelListOutput { location: location_ref, data: models })
 }
 
@@ -944,6 +980,22 @@ struct Input {
     entries: Vec<ConfigEntry>,
     paths: Option<Paths>,
     home: String,
+    local: Vec<LocalProvider>,
+    /// TS `openai.ts`/`openai-context-caps.ts` load state: the active
+    /// `openai` OAuth credential when it is a ChatGPT sign-in
+    /// (`chatgpt-browser`/`chatgpt-headless`/`chatgpt-token-sharing`),
+    /// plus its `accountID` metadata for the Codex headers.
+    chatgpt_account_id: Option<String>,
+    /// TS `OpenAISubscriptionModels.live()` state for the token-sharing
+    /// sign-in: account model list (slug → sorted tier ids) when loaded.
+    live_account_models: Option<std::collections::HashMap<String, Vec<String>>>,
+    /// Integration ids with at least one stored credential (TS
+    /// `integrations.list()` connections deciding provider availability).
+    credentialed_integrations: std::collections::HashSet<String>,
+    /// TS `google-ai-plan` load state: the active `google-ai-plan`
+    /// OAuth credential (method `google`) signs the plan in, which
+    /// seeds the plan models from the catalog `google` provider.
+    google_plan_signed_in: bool,
 }
 
 /// Resolve the requested location like the other scoped reads: a missing location is the
@@ -977,9 +1029,37 @@ async fn input_for(
     }
     let _ = super::startup::resolve_and_persist_best_effort(store, &root).await;
     let entries = super::startup::entries_for(&root).await.unwrap_or_default();
+    let local = catalog_local::discover(&entries).await;
     let paths = Paths::from_env().ok();
     let home = paths.as_ref().map(|paths| paths.home.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok((location_ref, Input { root, entries, paths, home }))
+    let (chatgpt_account_id, credentialed_integrations, live_account_models, google_plan_signed_in) =
+        credential_state(store).await;
+    Ok((
+        location_ref,
+        Input {
+            root,
+            entries,
+            paths,
+            home,
+            local,
+            chatgpt_account_id,
+            credentialed_integrations,
+            live_account_models,
+            google_plan_signed_in,
+        },
+    ))
+}
+
+/// Every `name` query value: repeated keys and comma-separated lists both
+/// contribute (TS query decoding for the `types` array param).
+fn query_values(query: Option<&str>, name: &str) -> Option<Vec<String>> {
+    let mut values: Vec<String> = Vec::new();
+    for (key, value) in url::form_urlencoded::parse(query.unwrap_or("").as_bytes()) {
+        if key == name {
+            values.extend(value.split(',').map(str::to_owned));
+        }
+    }
+    if values.is_empty() { None } else { Some(values) }
 }
 
 fn documents(entries: &[ConfigEntry]) -> Vec<&ConfigEntryDocumentInfo> {
@@ -1667,6 +1747,14 @@ fn renamed_tool(action: &str) -> String {
 // ---------------------------------------------------------------------------
 
 async fn commands_for(input: &Input) -> Vec<CommandInfo> {
+    let loaded = super::plugin::loaded_locals(&input.root).await;
+    commands_for_loaded(input, loaded).await
+}
+
+async fn commands_for_loaded(
+    input: &Input,
+    loaded: Vec<std::sync::Arc<super::pluginexec::LoadedPlugin>>,
+) -> Vec<CommandInfo> {
     let mut commands: IndexMap<String, CommandInfo> = IndexMap::new();
     let mut add = |name: &str, description: Option<String>| {
         commands.insert(name.to_owned(), CommandInfo { name: name.to_owned(), description });
@@ -1700,8 +1788,8 @@ async fn commands_for(input: &Input) -> Vec<CommandInfo> {
     }
     // Commands registered by executed local plugins (TS command registry):
     // appended after config/markdown, keyed by name like the rest.
-    for loaded in super::plugin::loaded_locals(&input.root).await {
-        for command in &loaded.commands {
+    for plugin in &loaded {
+        for command in &plugin.commands {
             add(&command.name, command.description.clone());
         }
     }
@@ -1735,8 +1823,35 @@ async fn discover_commands(directory: &str) -> Vec<(String, Option<String>)> {
 // ---------------------------------------------------------------------------
 
 async fn skills_for(input: &Input) -> Vec<SkillInfo> {
+    skills_for_parts(input, true, super::pluginexec::skill_transforms_for_root(&input.root)).await
+}
+
+/// Pre-external skill snapshot used to replay editor callbacks.
+pub(super) async fn skill_base_for_root(root: &str, store: &Store) -> Vec<SkillInfo> {
+    match input_for(None, Some(root), store, "skill lookup").await {
+        Ok((_, input)) => skills_for_parts(&input, false, Vec::new()).await,
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Current external-plugin skill state, before post built-ins/config.
+pub(super) async fn skill_external_for_root(root: &str, store: &Store) -> Vec<SkillInfo> {
+    match input_for(None, Some(root), store, "skill lookup").await {
+        Ok((_, input)) => {
+            let ops = super::pluginexec::skill_transforms_for_root(root);
+            skills_for_parts(&input, false, ops).await
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+async fn skills_for_parts(
+    input: &Input,
+    include_post: bool,
+    external_ops: Vec<super::pluginexec::SkillTransformOp>,
+) -> Vec<SkillInfo> {
     let mut skills: IndexMap<String, SkillInfo> = IndexMap::new();
-    let mut add = |skill: SkillInfo| {
+    let add = |skills: &mut IndexMap<String, SkillInfo>, skill: SkillInfo| {
         skills.insert(skill.id.as_str().to_owned(), skill);
     };
 
@@ -1745,40 +1860,57 @@ async fn skills_for(input: &Input) -> Vec<SkillInfo> {
     } else {
         OPENCODE_SKILL.to_owned()
     };
-    add(SkillInfo {
-        id: "opencode".into(),
-        name: "OpenCode".into(),
-        description: Some(OPENCODE_DESCRIPTION.into()),
-        autoinvoke: None,
-        path: "skill://opencode/SKILL.md".into(),
-        content: opencode_content,
-    });
-    add(SkillInfo {
-        id: "report".into(),
-        name: "Report".into(),
-        description: Some(REPORT_DESCRIPTION.into()),
-        autoinvoke: None,
-        path: "skill://report/SKILL.md".into(),
-        content: report_content(input),
-    });
-    if flag_enabled(&input.entries, "codemode_agents") {
-        add(SkillInfo {
-            id: "codemode-agents".into(),
-            name: "Code Mode agents".into(),
-            description: Some(CODEMODE_DESCRIPTION.into()),
+    add(
+        &mut skills,
+        SkillInfo {
+            id: "opencode".into(),
+            name: "OpenCode".into(),
+            description: Some(OPENCODE_DESCRIPTION.into()),
             autoinvoke: None,
-            path: "skill://codemode-agents/SKILL.md".into(),
-            content: CODEMODE_SKILL.into(),
-        });
+            path: "skill://opencode/SKILL.md".into(),
+            content: opencode_content,
+        },
+    );
+    add(
+        &mut skills,
+        SkillInfo {
+            id: "report".into(),
+            name: "Report".into(),
+            description: Some(REPORT_DESCRIPTION.into()),
+            autoinvoke: None,
+            path: "skill://report/SKILL.md".into(),
+            content: report_content(input),
+        },
+    );
+    if flag_enabled(&input.entries, "codemode_agents") {
+        add(
+            &mut skills,
+            SkillInfo {
+                id: "codemode-agents".into(),
+                name: "Code Mode agents".into(),
+                description: Some(CODEMODE_DESCRIPTION.into()),
+                autoinvoke: None,
+                path: "skill://codemode-agents/SKILL.md".into(),
+                content: CODEMODE_SKILL.into(),
+            },
+        );
     }
-    add(SkillInfo {
-        id: "browser".into(),
-        name: "Browser".into(),
-        description: Some(BROWSER_DESCRIPTION.into()),
-        autoinvoke: None,
-        path: "skill://browser/SKILL.md".into(),
-        content: BROWSER_SKILL.into(),
-    });
+    let mut skills = apply_skill_transforms(skills, external_ops);
+    if !include_post {
+        return skills.into_values().collect();
+    }
+
+    add(
+        &mut skills,
+        SkillInfo {
+            id: "browser".into(),
+            name: "Browser".into(),
+            description: Some(BROWSER_DESCRIPTION.into()),
+            autoinvoke: None,
+            path: "skill://browser/SKILL.md".into(),
+            content: BROWSER_SKILL.into(),
+        },
+    );
 
     // Compatibility (.claude / .agents) skills register before config skills in the
     // TS plugin order (CompatibilityPlugin ahead of ConfigSkillPlugin), so they take
@@ -1793,7 +1925,7 @@ async fn skills_for(input: &Input) -> Vec<SkillInfo> {
             }
         }
         for skill in loaded.into_values() {
-            add(skill);
+            add(&mut skills, skill);
         }
     }
 
@@ -1831,7 +1963,7 @@ async fn skills_for(input: &Input) -> Vec<SkillInfo> {
         }
         seen.push(source.clone());
         for skill in load_skills_from(&source).await {
-            add(skill);
+            add(&mut skills, skill);
         }
     }
 
@@ -1859,6 +1991,28 @@ async fn skills_for(input: &Input) -> Vec<SkillInfo> {
     }
 
     skills.into_values().collect()
+}
+
+fn apply_skill_transforms(
+    mut skills: IndexMap<String, SkillInfo>,
+    ops: Vec<super::pluginexec::SkillTransformOp>,
+) -> IndexMap<String, SkillInfo> {
+    for op in ops {
+        match op {
+            super::pluginexec::SkillTransformOp::Set(skill) => {
+                skills.insert(skill.id.as_str().to_owned(), skill);
+            }
+            super::pluginexec::SkillTransformOp::Remove(id) => {
+                skills.shift_remove(&id);
+            }
+            super::pluginexec::SkillTransformOp::MoveToEnd(id) => {
+                if let Some(skill) = skills.shift_remove(&id) {
+                    skills.insert(id, skill);
+                }
+            }
+        }
+    }
+    skills
 }
 
 /// TS `parseEntry` + `ids` (simplified disambiguation): `(id, name, description)`
@@ -1986,20 +2140,31 @@ fn report_content(input: &Input) -> String {
 }
 
 fn os_description() -> String {
-    let uname = rustix::system::uname();
-    let sysname = uname.sysname().to_string_lossy().into_owned();
-    let release = uname.release().to_string_lossy().into_owned();
-    // Node os.arch() spells x86_64 as "x64".
-    let machine_raw = uname.machine().to_string_lossy().into_owned();
-    let machine = if machine_raw == "x86_64" { "x64".to_owned() } else { machine_raw };
-    let platform = if cfg!(target_os = "macos") {
-        "darwin"
-    } else if cfg!(target_os = "windows") {
-        "win32"
-    } else {
-        "linux"
-    };
-    format!("{sysname} {release} ({platform} {machine})")
+    #[cfg(windows)]
+    {
+        // Node os.type()/arch() equivalents on Windows (no uname there).
+        let sysname = std::env::var("OS").unwrap_or_else(|_| "Windows_NT".to_owned());
+        let machine_raw = std::env::var("PROCESSOR_ARCHITECTURE").unwrap_or_default();
+        let machine = if machine_raw == "AMD64" { "x64".to_owned() } else { machine_raw };
+        return format!("{sysname} (win32 {machine})");
+    }
+    #[cfg(not(windows))]
+    {
+        let uname = rustix::system::uname();
+        let sysname = uname.sysname().to_string_lossy().into_owned();
+        let release = uname.release().to_string_lossy().into_owned();
+        // Node os.arch() spells x86_64 as "x64".
+        let machine_raw = uname.machine().to_string_lossy().into_owned();
+        let machine = if machine_raw == "x86_64" { "x64".to_owned() } else { machine_raw };
+        let platform = if cfg!(target_os = "macos") {
+            "darwin"
+        } else if cfg!(target_os = "windows") {
+            "win32"
+        } else {
+            "linux"
+        };
+        format!("{sysname} {release} ({platform} {machine})")
+    }
 }
 
 async fn load_skills_from(directory: &Path) -> Vec<SkillInfo> {
@@ -2120,6 +2285,33 @@ fn boolean_value(value: &serde_json::Value) -> Option<bool> {
 // ---------------------------------------------------------------------------
 
 fn references_for(input: &Input) -> Vec<ReferenceInfo> {
+    references_for_parts(input, true, super::pluginexec::reference_transforms_for_root(&input.root))
+}
+
+/// Pre-config reference snapshot used to replay editor callbacks.
+pub(super) async fn reference_base_for_root(root: &str, store: &Store) -> Vec<ReferenceInfo> {
+    match input_for(None, Some(root), store, "reference lookup").await {
+        Ok((_, input)) => references_for_parts(&input, false, Vec::new()),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Current external-plugin reference state, before post config entries.
+pub(super) async fn reference_external_for_root(root: &str, store: &Store) -> Vec<ReferenceInfo> {
+    match input_for(None, Some(root), store, "reference lookup").await {
+        Ok((_, input)) => {
+            let ops = super::pluginexec::reference_transforms_for_root(root);
+            references_for_parts(&input, false, ops)
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+fn references_for_parts(
+    input: &Input,
+    include_post: bool,
+    external_ops: Vec<super::pluginexec::ReferenceTransformOp>,
+) -> Vec<ReferenceInfo> {
     let mut references: IndexMap<String, ReferenceInfo> = IndexMap::new();
     if let Some(paths) = &input.paths
         && flag_enabled(&input.entries, "home_memory")
@@ -2138,6 +2330,10 @@ fn references_for(input: &Input) -> Vec<ReferenceInfo> {
                 source: ReferenceSource::Local(ReferenceLocalSource { r#type: tag::Local, path: files_path.into() }),
             },
         );
+    }
+    let mut references = apply_reference_transforms(references, external_ops, input);
+    if !include_post {
+        return references.into_values().collect();
     }
     for entry in &input.entries {
         let ConfigEntry::Document(document) = entry else { continue };
@@ -2162,6 +2358,62 @@ fn references_for(input: &Input) -> Vec<ReferenceInfo> {
         }
     }
     references.into_values().collect()
+}
+
+fn apply_reference_transforms(
+    mut references: IndexMap<String, ReferenceInfo>,
+    ops: Vec<super::pluginexec::ReferenceTransformOp>,
+    input: &Input,
+) -> IndexMap<String, ReferenceInfo> {
+    for op in ops {
+        match op {
+            super::pluginexec::ReferenceTransformOp::Set { name, source } => {
+                if let Some(info) = reference_plugin_source(&name, &source, input) {
+                    references.insert(name, info);
+                } else {
+                    references.shift_remove(&name);
+                }
+            }
+            super::pluginexec::ReferenceTransformOp::Remove(name) => {
+                references.shift_remove(&name);
+            }
+            super::pluginexec::ReferenceTransformOp::MoveToEnd(name) => {
+                if let Some(info) = references.shift_remove(&name) {
+                    references.insert(name, info);
+                }
+            }
+        }
+    }
+    references
+}
+
+fn reference_plugin_source(name: &str, source: &serde_json::Value, input: &Input) -> Option<ReferenceInfo> {
+    let description = source.get("description").and_then(serde_json::Value::as_str).map(ToOwned::to_owned);
+    let hidden = source.get("hidden").and_then(serde_json::Value::as_bool);
+    match source.get("type").and_then(serde_json::Value::as_str) {
+        Some("local") => {
+            let path = source.get("path").and_then(serde_json::Value::as_str)?;
+            if !Path::new(path).is_absolute() {
+                return None;
+            }
+            Some(ReferenceInfo {
+                name: name.into(),
+                path: path.into(),
+                description,
+                hidden,
+                source: ReferenceSource::Local(ReferenceLocalSource { r#type: tag::Local, path: path.into() }),
+            })
+        }
+        Some("git") => git_reference(
+            name,
+            source.get("repository").and_then(serde_json::Value::as_str)?,
+            source.get("branch").and_then(serde_json::Value::as_str).map(ToOwned::to_owned),
+            description,
+            hidden,
+            input.paths.as_ref(),
+        ),
+        _ => None,
+    }
 }
 
 fn files_description(directory: &Path, skills: &Path) -> String {
@@ -2349,7 +2601,11 @@ fn repository_parse(input: &str) -> Option<ParsedRepository> {
         }
         return Some(ParsedRepository { host: "file".into(), segments, is_file: true });
     }
-    let host = url.host_str()?.to_owned();
+    let mut host = url.host_str()?.to_owned();
+    if let Some(port) = url.port() {
+        host.push(':');
+        host.push_str(&port.to_string());
+    }
     build_remote(&host, parts(url.path()))
 }
 
@@ -2411,6 +2667,10 @@ fn provider_available(input: &Input, provider: &ProviderInfo) -> bool {
         return true;
     }
     let id = provider.id.as_str();
+    let integration_id = provider.integration_id.as_ref().map(|value| value.as_str()).unwrap_or(id);
+    if input.credentialed_integrations.contains(integration_id) {
+        return true;
+    }
     if has_env_connection(input, id) || has_config_connection(input, id) {
         return true;
     }
@@ -2458,6 +2718,274 @@ fn has_integration(input: &Input, provider_id: &str) -> bool {
             .any(|doc| doc.providers.as_ref().is_some_and(|providers| providers.contains_key(provider_id)))
 }
 
+/// Stored-credential state for the catalog fold (TS `integrations.list()`
+/// connections + `storedCredential(ctx, "openai")`): which integrations
+/// have any saved credential, and whether the active `openai` OAuth
+/// credential is a ChatGPT sign-in (`chatgpt-*` methods). Reads stored
+/// values, never refreshes.
+async fn credential_state(
+    store: &Store,
+) -> (Option<String>, std::collections::HashSet<String>, Option<std::collections::HashMap<String, Vec<String>>>, bool) {
+    let Ok(credentials) = store.credential_all().await else {
+        return (None, std::collections::HashSet::new(), None, false);
+    };
+    let mut integrations = std::collections::HashSet::new();
+    let mut chatgpt_account_id = None;
+    let mut sharing_access: Option<String> = None;
+    let mut google_plan_signed_in = false;
+    for entry in &credentials {
+        integrations.insert(entry.integration_id.as_str().to_owned());
+        if entry.integration_id.as_str() == "google-ai-plan"
+            && entry.active
+            && entry.value.method_id() == Some("google")
+        {
+            google_plan_signed_in = true;
+        }
+        if entry.integration_id.as_str() == "openai"
+            && entry.active
+            && let opencode_api_types::CredentialValue::Oauth(oauth) = &entry.value
+            && matches!(oauth.method_id.as_str(), "chatgpt-browser" | "chatgpt-headless" | "chatgpt-token-sharing")
+        {
+            chatgpt_account_id = oauth
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("accountID"))
+                .and_then(serde_json::Value::as_str)
+                .map(ToOwned::to_owned)
+                .or(Some(String::new()));
+            if oauth.method_id.as_str() == "chatgpt-token-sharing" && !oauth.access.is_empty() {
+                sharing_access = Some(oauth.access.clone());
+            }
+        }
+    }
+    let live_account_models = match &sharing_access {
+        Some(access) => fetch_openai_live_models(access).await,
+        None => None,
+    };
+    (chatgpt_account_id, integrations, live_account_models, google_plan_signed_in)
+}
+
+/// TS `google-ai-plan` plugin transform: with a plan sign-in, seed the
+/// five plan models from the catalog `google` provider (Hydrogen
+/// first, plan display names, zero cost, interactions package,
+/// `thinkingSummaries: "auto"`). Absent catalog entries are skipped.
+fn apply_google_ai_plan_seed(input: &Input, models: &mut Vec<ModelInfo>, seen: &mut HashMap<(String, String), usize>) {
+    if !input.google_plan_signed_in {
+        return;
+    }
+    const PLAN_MODELS: [(&str, &str); 5] = [
+        ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+        ("gemini-4-neon", "Gemini 4 Neon"),
+        ("gemini-4-carbon", "Gemini 4 Carbon"),
+        ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
+        ("gemini-flash-lite-latest", "Gemini Flash-Lite Latest"),
+    ];
+    for (id, display) in PLAN_MODELS {
+        if seen.contains_key(&("google-ai-plan".to_owned(), id.to_owned())) {
+            continue;
+        }
+        let Some(base) = models.iter().find(|model| model.provider_id.as_str() == "google" && model.id == id).cloned()
+        else {
+            continue;
+        };
+        let mut model = base;
+        model.provider_id = "google-ai-plan".into();
+        model.name = display.to_owned();
+        model.package = Some("@opencode/ai/providers/google/interactions".into());
+        model.cost.clear();
+        let mut settings = model.settings.unwrap_or_default();
+        settings.extra.insert("thinkingSummaries".into(), serde_json::json!("auto"));
+        model.settings = Some(settings);
+        seen.insert(("google-ai-plan".to_owned(), id.to_owned()), models.len());
+        models.push(model);
+    }
+}
+
+/// TS `OpenAISubscriptionModels.live()` fetch (token-sharing only):
+/// `GET {resource}/models` with the account bearer token, keeping
+/// `visibility == "list" && supported_in_api` models mapped to their
+/// sorted service-tier ids. Cached per access token for the process
+/// (TS `SharedCache`); failures/empty payloads yield `None` so callers
+/// fall back to the models.dev list. 15s timeout like TS.
+async fn fetch_openai_live_models(access: &str) -> Option<std::collections::HashMap<String, Vec<String>>> {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::collections::HashMap<String, Vec<String>>>>,
+    > = OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Some(hit) = cache.lock().ok().and_then(|guard| guard.get(access).cloned()) {
+        return Some(hit);
+    }
+    let resource = std::env::var("OPENCODE_OPENAI_RESOURCE_URL")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "https://api.openai.com/v1".to_owned());
+    let url = format!("{}/models", resource.trim_end_matches('/'));
+    let client = opencode_ai::ReqwestTransport::fresh_client();
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        client
+            .get(&url)
+            .header("authorization", format!("Bearer {access}"))
+            .header("accept", "application/json")
+            .send(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let text = response.text().await.ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let mut models = std::collections::HashMap::new();
+    for item in value.get("models").and_then(serde_json::Value::as_array)? {
+        if item.get("visibility").and_then(serde_json::Value::as_str) != Some("list")
+            || item.get("supported_in_api").and_then(serde_json::Value::as_bool) != Some(true)
+        {
+            continue;
+        }
+        let Some(slug) = item.get("slug").and_then(serde_json::Value::as_str) else { continue };
+        let mut tiers: Vec<String> = item
+            .get("service_tiers")
+            .and_then(serde_json::Value::as_array)
+            .map(|tiers| {
+                tiers
+                    .iter()
+                    .filter_map(|tier| tier.get("id").and_then(serde_json::Value::as_str).map(ToOwned::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        tiers.sort();
+        models.insert(slug.to_owned(), tiers);
+    }
+    if models.is_empty() {
+        return None;
+    }
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(access.to_owned(), models.clone());
+    }
+    Some(models)
+}
+
+/// TS `OpenAISubscriptionModels.allowed()`: base model must be listed;
+/// a speed suffix (`-fast`/`-ultrafast`) only when the account offers
+/// that tier (`priority`/`ultrafast`) for the base.
+fn openai_live_allowed(listed: &std::collections::HashMap<String, Vec<String>>, model: &ModelInfo) -> bool {
+    let base = if model.model_id.is_empty() { model.id.as_str() } else { model.model_id.as_str() };
+    let Some(tiers) = listed.get(base) else { return false };
+    if model.id == base {
+        return true;
+    }
+    let Some(suffix) = model.id.strip_prefix(&format!("{base}-")) else { return false };
+    let tier = match suffix {
+        "fast" => "priority",
+        "ultrafast" => "ultrafast",
+        _ => return false,
+    };
+    tiers.iter().any(|offered| offered == tier)
+}
+
+/// TS `openai.ts` model transform + `openai-context-caps.ts`, applied
+/// to every `openai` model when a ChatGPT sign-in is active: plan-list
+/// membership (or the regex fallback) zeroes cost and hides the rest,
+/// and larger input windows cap at the ChatGPT plan sizes.
+fn apply_openai_chatgpt_transform(input: &Input, models: &mut [ModelInfo]) {
+    if input.chatgpt_account_id.is_none() {
+        return;
+    }
+    let plan = models_dev::subscription_ids("openai", "openai-codex").filter(|ids| !ids.is_empty());
+    for model in models.iter_mut().filter(|model| model.provider_id.as_str() == "openai") {
+        if let Some(listed) = &input.live_account_models {
+            // TS live account list decides (token-sharing sign-ins).
+            if openai_live_allowed(listed, model) {
+                model.cost.clear();
+            } else {
+                model.enabled = false;
+            }
+        } else if let Some(plan_ids) = &plan {
+            if plan_ids.contains(&model.id) {
+                model.cost.clear();
+            } else {
+                model.enabled = false;
+            }
+        } else {
+            apply_openai_chatgpt_fallback(model);
+        }
+        // Context caps run independently of the plan list (separate TS plugin).
+        let cap = openai_context_cap(&model.model_id);
+        if model.limit.input.unwrap_or(model.limit.context) > cap {
+            model.limit.input = Some(cap);
+            model.limit.context = cap + model.limit.output;
+        }
+    }
+}
+
+fn apply_openai_chatgpt_fallback(model: &mut ModelInfo) {
+    let pro_mode = model
+        .body
+        .as_ref()
+        .and_then(|body| body.get("reasoning"))
+        .and_then(|reasoning| reasoning.get("mode"))
+        .and_then(serde_json::Value::as_str)
+        == Some("pro");
+    if pro_mode {
+        model.enabled = false;
+        return;
+    }
+    if model.r#type.as_deref() == Some("image") {
+        if model.model_id == "gpt-image-2" {
+            model.cost.clear();
+        } else {
+            model.enabled = false;
+        }
+        return;
+    }
+    if model.model_id == "gpt-5.6" || !openai_codex_eligible(&model.model_id) {
+        model.enabled = false;
+        return;
+    }
+    model.cost.clear();
+}
+
+/// TS fallback eligibility: `gpt-<major>[.<minor>]` with major > 5, or
+/// 5.x with minor > 5 (`gpt-5.6` itself is disallowed by the plugin).
+fn openai_codex_eligible(api_id: &str) -> bool {
+    let Some((major, minor)) = parse_gpt_version(api_id) else { return false };
+    major > 5 || (major == 5 && minor > 5)
+}
+
+fn parse_gpt_version(api_id: &str) -> Option<(i64, i64)> {
+    let rest = api_id.strip_prefix("gpt-")?;
+    let digits = rest.chars().take_while(|ch| ch.is_ascii_digit()).count();
+    if digits == 0 {
+        return None;
+    }
+    let major: i64 = rest[..digits].parse().ok()?;
+    let minor = if rest[digits..].starts_with('.') {
+        let tail = &rest[digits + 1..];
+        let count = tail.chars().take_while(|ch| ch.is_ascii_digit()).count();
+        if count == 0 { 0 } else { tail[..count].parse().unwrap_or(0) }
+    } else {
+        0
+    };
+    Some((major, minor))
+}
+
+/// TS `cap()` from `openai-context-caps.ts`: 272k legacy, 500k current.
+fn openai_context_cap(api_id: &str) -> i64 {
+    const LEGACY_INPUT: i64 = 272_000;
+    const CURRENT_INPUT: i64 = 500_000;
+    if api_id.contains("-astra") {
+        return LEGACY_INPUT;
+    }
+    match parse_gpt_version(api_id) {
+        Some((major, minor)) if major > 6 || (major == 6 && minor >= 1) => CURRENT_INPUT,
+        Some(_) => LEGACY_INPUT,
+        None => CURRENT_INPUT,
+    }
+}
+
 fn available_providers(input: &Input, providers: Vec<ProviderInfo>) -> Vec<ProviderInfo> {
     providers.into_iter().filter(|provider| provider_available(input, provider)).collect()
 }
@@ -2469,6 +2997,30 @@ fn providers_for(input: &Input) -> Vec<ProviderInfo> {
     // overlays apply afterwards in the fold below.
     for provider in catalog_providers(input) {
         providers.insert(provider.id.as_str().to_owned(), provider);
+    }
+    // TS `google-ai-plan` plugin registers its provider (interactions
+    // package, per-user-quota base) ahead of the plan-model seed.
+    if input.google_plan_signed_in && !providers.contains_key("google-ai-plan") {
+        let mut settings = opencode_api_types::ProviderSettings::default();
+        settings.extra.insert("baseURL".into(), serde_json::json!("https://generativelanguage.googleapis.com/v1beta"));
+        settings.extra.insert("headerTimeout".into(), serde_json::json!(3_600_000));
+        settings.extra.insert("chunkTimeout".into(), serde_json::json!(3_600_000));
+        providers.insert(
+            "google-ai-plan".to_owned(),
+            ProviderInfo {
+                id: "google-ai-plan".into(),
+                canonical: None,
+                integration_id: Some("google-ai-plan".into()),
+                name: "Google AI Ultra plan".into(),
+                activation: ProviderInfoActivation::Enabled,
+                package: "@opencode/ai/providers/google/interactions".into(),
+                compatibility: None,
+                settings: Some(settings),
+                headers: None,
+                body: None,
+                experimental: None,
+            },
+        );
     }
     if let Some(entry) = providers.get_mut("opencode")
         && !free_models_disabled()
@@ -2531,6 +3083,65 @@ fn providers_for(input: &Input) -> Vec<ProviderInfo> {
             }
         }
     }
+    // TS `openai.ts` provider transform: websocket transport by default;
+    // with a ChatGPT sign-in, Codex base URL + zstd (unless the user
+    // configured a baseURL) and the Codex headers.
+    if let Some(entry) = providers.get_mut("openai") {
+        let mut settings = entry.settings.clone().unwrap_or_default();
+        if settings.transport.is_none() {
+            settings.transport = Some(opencode_api_types::ProviderTransport::Websocket);
+        }
+        let configured_base_url = documents(&input.entries).iter().rev().find_map(|doc| {
+            doc.providers
+                .as_ref()
+                .and_then(|providers| providers.get("openai"))
+                .and_then(|item| item.settings.as_ref().and_then(|settings| settings.extra.get("baseURL")).cloned())
+        });
+        if let Some(account_id) = &input.chatgpt_account_id {
+            settings.extra.insert("baseURL".into(), serde_json::json!("https://chatgpt.com/backend-api/codex"));
+            if configured_base_url.is_none() && settings.encoding.is_none() {
+                settings.encoding = Some(opencode_api_types::ProviderEncoding::Zstd);
+            }
+            let mut headers = entry.headers.clone().unwrap_or_default();
+            headers.insert("originator".into(), "opencode".into());
+            headers.insert("x-codex-beta-features".into(), "remote_compaction_v2".into());
+            if !account_id.is_empty() {
+                headers.insert("chatgpt-account-id".into(), account_id.clone());
+            }
+            entry.headers = Some(headers);
+        }
+        entry.settings = Some(settings);
+    }
+    // TS local-provider transforms run last: a discovered inventory replaces the
+    // provider's name/package/settings wholesale (its models are swapped in
+    // `models_for`), and the provider only exists when discovery returned models.
+    for found in &input.local {
+        if found.models.is_empty() {
+            continue;
+        }
+        let entry = providers.entry(found.id.clone()).or_insert_with(|| ProviderInfo {
+            id: found.id.clone().into(),
+            canonical: None,
+            integration_id: None,
+            name: found.name.clone(),
+            activation: ProviderInfoActivation::Enabled,
+            package: String::new(),
+            compatibility: None,
+            settings: None,
+            headers: None,
+            body: None,
+            experimental: None,
+        });
+        entry.name = found.name.clone();
+        entry.activation = ProviderInfoActivation::Enabled;
+        entry.package = "@opencode/ai/providers/openai-compatible".to_owned();
+        let mut settings = ProviderSettings::default();
+        settings.extra.shift_insert(0, "apiKey".into(), serde_json::json!(found.api_key.as_deref().unwrap_or("")));
+        settings.extra.insert("baseURL".into(), serde_json::json!(found.base_url));
+        settings.extra.insert("provider".into(), serde_json::json!(found.id.as_str()));
+        entry.settings = Some(settings);
+        entry.integration_id = None;
+    }
     providers.into_values().collect()
 }
 
@@ -2582,6 +3193,40 @@ fn models_for(input: &Input) -> Vec<ModelInfo> {
             }
         }
     }
+    // TS `google-ai-plan` transform seeds plan models after config overlays.
+    apply_google_ai_plan_seed(input, &mut models, &mut seen);
+    // TS local-provider transforms replace the provider's whole model map with the
+    // discovered inventory (catalog/config models of that provider go away).
+    for found in &input.local {
+        if found.models.is_empty() {
+            continue;
+        }
+        models.retain(|model| model.provider_id.as_str() != found.id);
+        for spec in &found.models {
+            let mut model = default_model_info(&found.id, &spec.id);
+            if let Some(name) = &spec.name {
+                model.name = name.clone();
+            }
+            if let Some(family) = &spec.family {
+                model.family = Some(family.clone());
+            }
+            model.capabilities.tools = spec.tools.unwrap_or(false);
+            model.capabilities.input =
+                if spec.vision.unwrap_or(false) { vec!["text".into(), "image".into()] } else { vec!["text".into()] };
+            model.capabilities.output = vec!["text".into()];
+            if let Some(context) = spec.context
+                && context > 0
+            {
+                model.limit.context = context;
+            }
+            if spec.decision {
+                model.r#type = Some("decision".into());
+                model.package = Some("@opencode/ai/providers/openai-compatible/decisions".into());
+                model.capabilities.output = vec!["decision".into()];
+            }
+            models.push(model);
+        }
+    }
     let disable_free = free_models_disabled();
     for model in &mut models {
         if let Some(provider) = providers.get(model.provider_id.as_str()) {
@@ -2602,6 +3247,8 @@ fn models_for(input: &Input) -> Vec<ModelInfo> {
             model.enabled = false;
         }
     }
+    // TS `openai.ts` + `openai-context-caps.ts` transforms (ChatGPT sign-in).
+    apply_openai_chatgpt_transform(input, &mut models);
     // TS Model.available only lists models of available providers (Provider.available);
     // unavailable providers' models are reachable only by exact lookup, not listing.
     let available_ids: std::collections::HashSet<String> = available_providers(input, providers_for(input))
@@ -2635,6 +3282,27 @@ fn models_for(input: &Input) -> Vec<ModelInfo> {
         return reordered;
     }
     models
+}
+
+/// One discovered local provider (TS `createLocalProviderPlugin` transform
+/// output): identity/settings plus the model specs its `model()` mapping made.
+pub(super) struct LocalProvider {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) base_url: String,
+    pub(super) api_key: Option<String>,
+    pub(super) models: Vec<LocalModelSpec>,
+}
+
+/// TS `LocalModel` (the row a local plugin's `model()` returns).
+pub(super) struct LocalModelSpec {
+    pub(super) id: String,
+    pub(super) name: Option<String>,
+    pub(super) family: Option<String>,
+    pub(super) tools: Option<bool>,
+    pub(super) vision: Option<bool>,
+    pub(super) context: Option<i64>,
+    pub(super) decision: bool,
 }
 
 fn free_models_disabled() -> bool {
@@ -2950,6 +3618,13 @@ async fn default_model(input: &Input, store: &Store) -> Option<ModelInfo> {
     let recent = store.recent_session_model().await.ok().flatten();
     if let Some((provider_id, id)) = recent
         && let Some(model) = available.iter().find(|model| model.provider_id.as_str() == provider_id && model.id == id)
+    {
+        return Some(model.clone());
+    }
+    // TS `google-ai-plan` model transform: Gemini 4 Hydrogen is Google's
+    // recommended default unless the user configured one (handled above).
+    if let Some(model) =
+        available.iter().find(|model| model.provider_id.as_str() == "google-ai-plan" && model.id == "gemini-4-hydrogen")
     {
         return Some(model.clone());
     }
@@ -3276,6 +3951,11 @@ fn catalog_providers(input: &Input) -> Vec<ProviderInfo> {
 
 fn catalog_environments() -> std::sync::Arc<std::collections::HashMap<String, Vec<String>>> {
     models_dev::environments()
+}
+
+/// Bundled catalog snapshots without a location fold (integration catalog base).
+pub(super) fn models_dev_snapshots() -> Vec<(ProviderInfo, Vec<ModelInfo>, Vec<String>)> {
+    models_dev::snapshots(false, false).iter().cloned().collect()
 }
 
 fn catalog_models(input: &Input) -> Vec<ModelInfo> {

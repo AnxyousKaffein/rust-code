@@ -637,6 +637,8 @@ fn error_classification_never_panics_on_arbitrary_status_and_bodies() {
                 },
             );
             let _ = err.is_context_overflow();
+            let _ = err.is_payload_too_large();
+            let _ = err.is_media_limit();
             let _ = err.retry_after();
             let _ = err.code();
             let _ = err.to_string();
